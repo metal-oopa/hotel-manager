@@ -146,11 +146,18 @@ export class HotelEngine extends EventEmitter {
   _scheduleNext(delayMs) {
     if (!this.running) return;
     if (this._timer) clearTimeout(this._timer);
-    this._timer = setTimeout(() => this.runTick(), delayMs);
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      this.runTick();
+    }, delayMs);
   }
 
   async runTick() {
-    if (this._ticking) return;
+    if (this._ticking) {
+      // CRITICAL: Never drop the polling loop if a manual action (e.g. applyNoticePlan) holds _ticking!
+      if (this.running) this._scheduleNext(400);
+      return;
+    }
     this._ticking = true;
     this.lastTickAt = new Date().toISOString();
     let nextDelay = this.config.pollIntervalMs;
@@ -513,7 +520,11 @@ export class HotelEngine extends EventEmitter {
         await this._processCleaning();
       } finally {
         this._ticking = false;
+        // Guarantee polling loop keeps running even if a scheduled tick collided with this lock!
+        if (this.running && !this._timer) this._scheduleNext(this.config.pollIntervalMs);
       }
+    } else if (this.running && !this._timer && !this._ticking) {
+      this._scheduleNext(this.config.pollIntervalMs);
     }
     this.emitUpdate();
     return { notice, appliedDescriptions };

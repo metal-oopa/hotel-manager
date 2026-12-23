@@ -72,6 +72,8 @@ export function computeRoomAssignments(store, config) {
   const activeUpcoming = allBookings.filter((b) => {
     if (b.cancelled || b.checkedOut) return false;
     if (b.inHouse && !evacIds.has(b.booking_id)) return false;
+    // Skip guests who were ALREADY in house and just vacated before guest.checked_out arrived!
+    if (b.wasInHouse && !b.waiting && !evacIds.has(b.booking_id)) return false;
     if (lockedRooms.has(b.room) && inHouseByBooking.get(b.booking_id) === b.room) return false;
     return true;
   });

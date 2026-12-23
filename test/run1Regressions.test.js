@@ -128,3 +128,42 @@ test("createRunLogger creates a new timestamped log file and tees console output
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Run 3 regression: runTick re-schedules polling timer when colliding with _ticking lock", async () => {
+  const config = loadConfig();
+  config.stateFile = path.join(os.tmpdir(), `azzurro-lock-${Date.now()}.json`);
+  config.pollIntervalMs = 500;
+  const engine = new HotelEngine(config);
+  engine.running = true;
+  engine._ticking = true;
+
+  try {
+    await engine.runTick();
+    assert.ok(engine._timer !== null, "Expected polling timer to be re-scheduled even when _ticking is true!");
+  } finally {
+    engine._ticking = false;
+    engine.stop();
+  }
+});
+
+test("Run 3 regression: departed guest is never reassigned before guest.checked_out event arrives", () => {
+  const config = loadConfig();
+  config.stateFile = path.join(os.tmpdir(), `azzurro-depart-${Date.now()}.json`);
+  const store = new HotelStateStore(config);
+  store.hotelMinutes = 8 * 60 + 34;
+
+  // Guest was in house in room 204
+  store.applyBookingsSnapshot([
+    { booking_id: "B3549", guest: "Kavya Murphy", room_type: "double", status: "in_house", room: 204 },
+  ]);
+  store.applyRoomsSnapshot({
+    rooms: [{ room: 204, floor: 2, type: "double", occupied_by: "B3549", clean: true, cleaner_inside: false }],
+  });
+  // Room 204 flips unoccupied + dirty BEFORE guest.checked_out event arrives
+  store.applyRoomsSnapshot({
+    rooms: [{ room: 204, floor: 2, type: "double", occupied_by: null, clean: false, cleaner_inside: false }],
+  });
+
+  assert.equal(store.bookings.B3549.inHouse, false);
+  assert.equal(store.bookings.B3549.wasInHouse, true);
+});

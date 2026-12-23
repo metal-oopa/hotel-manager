@@ -311,12 +311,14 @@ export class HotelStateStore {
         b.room = id;
         b.status = "checked_in";
         b.inHouse = true;
+        b.wasInHouse = true;
         b.waiting = false;
       } else if (wasOccupiedBy && !room.occupied_by && this.bookings[wasOccupiedBy]) {
         // Guest left this room (if they weren't moved to another occupied room)
         const stillInAnotherRoom = Object.values(this.rooms).some((r) => r.occupied_by === wasOccupiedBy);
         if (!stillInAnotherRoom && this.bookings[wasOccupiedBy].room === id) {
           this.bookings[wasOccupiedBy].inHouse = false;
+          this.bookings[wasOccupiedBy].wasInHouse = true;
         }
       }
 
@@ -438,6 +440,7 @@ export class HotelStateStore {
             /^(checked_in|in_house|staying|occupied)$/i.test(String(raw.status || ""))
           ) {
             existing.inHouse = true;
+            existing.wasInHouse = true;
             existing.status = "checked_in";
             existing.waiting = false;
           }
@@ -478,6 +481,7 @@ export class HotelStateStore {
       cancelled,
       checkedOut,
       inHouse,
+      wasInHouse: inHouse || checkedOut,
       arrivedAtMinutes: null,
       waiting: false,
       assignedByAgent: false,

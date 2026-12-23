@@ -88,3 +88,15 @@ test("unknown booking prefers floor 1 family room and never re-uses rejected roo
   const plan2 = computeRoomAssignments(store, config);
   assert.ok(!["105", "104"].includes(plan2.actions[0].room));
 });
+
+test("allocator never reassigns a departed guest before guest.checked_out event arrives", () => {
+  const { store, config } = makeStore();
+  store.applyBookingsSnapshot([
+    { booking_id: "B3549", guest: "Kavya Murphy", room_type: "double", status: "in_house", room: 204 },
+  ]);
+  store.applyRoomsSnapshot({
+    rooms: [{ room: 204, floor: 2, type: "double", occupied_by: null, clean: false, cleaner_inside: false }],
+  });
+  const plan = computeRoomAssignments(store, config);
+  assert.equal(plan.actions.length, 0);
+});
