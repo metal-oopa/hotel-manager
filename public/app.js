@@ -207,10 +207,14 @@ function renderNotices() {
 
   wrap.querySelectorAll("[data-apply-notice]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      btn.textContent = "Applying...";
       try {
         await api(`/api/notices/${encodeURIComponent(btn.dataset.applyNotice)}/apply`, { method: "POST" });
         showToast("Notice plan applied.");
       } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "Apply suggested plan";
         showToast(err.message, true);
       }
     });

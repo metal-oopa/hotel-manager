@@ -116,10 +116,8 @@ export function computeRoomAssignments(store, config) {
     ? nonHeldImmediatePool
     : immediatePool;
 
-  // Include soft awareness of upcoming constrained bookings arriving within 180 min
+  // Look across ALL upcoming bookings (not just 180 min) so floor 1 & family rooms stay reserved all day!
   const nearFutureConstrained = laterBookings.filter((b) => {
-    const eta = b.expected_arrival_minutes ?? b.arrival_minutes;
-    if (eta === null || eta - now > 180) return false;
     const c = b.constraints || parseBookingConstraints(b, allBookings);
     return c.requireFloor1 || c.minRoomRank >= 3 || c.requireRoom;
   });
@@ -129,6 +127,13 @@ export function computeRoomAssignments(store, config) {
   const availableFloor1Count = assignableRooms.filter((r) => r.floor === 1).length;
   const availableFamilyCount = assignableRooms.filter((r) => r.rank >= 3).length;
 
+  // Track rooms already pre-assigned to unarrived bookings so evacuations avoid colliding with them
+  const preassignedRooms = new Set(
+    allBookings
+      .filter((b) => !b.cancelled && !b.checkedOut && !b.inHouse && b.room)
+      .map((b) => b.room)
+  );
+
   const context = {
     store,
     now,
@@ -136,7 +141,8 @@ export function computeRoomAssignments(store, config) {
     inHouseByBooking,
     evacIds,
     quotaReservations,
-    scarcityFloor1: futureFloor1Need > 0 && availableFloor1Count <= futureFloor1Need + 1,
+    preassignedRooms,
+    scarcityFloor1: futureFloor1Need > 0 || availableFloor1Count <= 2,
     scarcityFamily: futureFamilyNeed > 0 && availableFamilyCount <= futureFamilyNeed + 1,
     elevatorLimit: store.rules.elevatorOutage?.active
       ? store.rules.elevatorOutage.blockNewAssignmentsAboveFloor ?? 1
@@ -427,9 +433,14 @@ function scorePair(booking, room, context) {
     if (context.scarcityFamily && rank >= 3 && minRank < 3) cost += 260;
   }
 
+  // Evacuations strongly prefer completely unassigned clean rooms over rooms pre-assigned to arriving guests
+  if (context.evacIds.has(booking.booking_id) && context.preassignedRooms?.has(room.room)) {
+    cost += 550;
+  }
+
   // Preserve Floor 1 for step_free guests! (Huge hotel ops win)
   if (booking.profileKnown !== false && !booking.step_free && !c.requireFloor1 && !c.lowFloor && room.floor === 1) {
-    cost += context.scarcityFloor1 ? 360 : 120;
+    cost += context.scarcityFloor1 ? 450 : 200;
   }
 
   // Slight preference against consuming quota-reserved rooms

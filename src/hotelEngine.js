@@ -39,6 +39,7 @@ export class HotelEngine extends EventEmitter {
     this._aiEnrichedBookings = new Set();
     this._loggedSchemas = new Set();
     this._msgRetryAfterMs = new Map();
+    this._lastBookingsTotal = null;
     this.runLogger = null;
   }
 
@@ -69,6 +70,7 @@ export class HotelEngine extends EventEmitter {
       this._aiEnrichedBookings.clear();
       this._loggedSchemas.clear();
       this._msgRetryAfterMs.clear();
+      this._lastBookingsTotal = null;
       this.lastRoomsFetchMs = 0;
       this.lastBookingsFetchMs = 0;
     }
@@ -119,6 +121,7 @@ export class HotelEngine extends EventEmitter {
     this._aiEnrichedBookings.clear();
     this._loggedSchemas.clear();
     this._msgRetryAfterMs.clear();
+    this._lastBookingsTotal = null;
     this.lastRoomsFetchMs = 0;
     this.lastBookingsFetchMs = 0;
     this.lastStatusFetchMs = 0;
@@ -322,13 +325,24 @@ export class HotelEngine extends EventEmitter {
           next: res?.next ?? res?.next_cursor ?? res?.next_page ?? res?.cursor ?? null,
           has_more: res?.has_more ?? null,
           page: res?.page ?? null,
+          pages: res?.pages ?? null,
           total_pages: res?.total_pages ?? null,
           sample: list[0] || null,
           lastSample: list.length > 1 ? list[list.length - 1] : null,
         });
       }
 
-      allBookings.push(...list);
+      const prevCount = allBookings.length;
+      const existingIds = new Set(allBookings.map((b) => String(b?.booking_id ?? b?.id ?? "")));
+      for (const item of list) {
+        const itemId = String(item?.booking_id ?? item?.id ?? "");
+        if (!itemId || !existingIds.has(itemId)) {
+          allBookings.push(item);
+          if (itemId) existingIds.add(itemId);
+        }
+      }
+      // Guard against endpoints that ignore pagination params and keep returning page 1
+      if (pages > 1 && allBookings.length === prevCount) break;
 
       // Follow explicit pagination cursors returned by the API
       const nextCursor = res?.next_cursor ?? res?.next ?? res?.next_page;
@@ -342,13 +356,22 @@ export class HotelEngine extends EventEmitter {
         if (list.length === 0) break;
         continue;
       }
-      if (res?.has_more && Number.isFinite(Number(res?.page))) {
-        const nextPage = Number(res.page) + 1;
+      const totalPages = Number(res?.total_pages ?? res?.pages ?? 0);
+      const currentPage = Number(res?.page ?? pages);
+      if (totalPages > 1 && Number.isFinite(currentPage) && currentPage < totalPages) {
+        const nextPage = currentPage + 1;
+        const pageKey = `page:${nextPage}`;
+        if (seenCursors.has(pageKey)) break;
+        seenCursors.add(pageKey);
         query = `page=${nextPage}`;
         continue;
       }
-      if (res?.total_pages && res?.page && Number(res.page) < Number(res.total_pages)) {
-        query = `page=${Number(res.page) + 1}`;
+      if (res?.has_more && Number.isFinite(Number(res?.page))) {
+        const nextPage = Number(res.page) + 1;
+        const pageKey = `page:${nextPage}`;
+        if (seenCursors.has(pageKey)) break;
+        seenCursors.add(pageKey);
+        query = `page=${nextPage}`;
         continue;
       }
       if (res?.total && allBookings.length < Number(res.total) && list.length > 0) {
@@ -358,7 +381,8 @@ export class HotelEngine extends EventEmitter {
       break;
     }
 
-    if (pages > 1) {
+    if (pages > 1 && this._lastBookingsTotal !== allBookings.length) {
+      this._lastBookingsTotal = allBookings.length;
       this._log("info", "bookings", `Loaded ${allBookings.length} bookings across ${pages} pages.`);
     }
     this.store.applyBookingsSnapshot({ bookings: allBookings });
@@ -374,6 +398,15 @@ export class HotelEngine extends EventEmitter {
     if (now === null) return;
     for (const b of Object.values(this.store.bookings)) {
       if (!b.waiting || b.inHouse || b.cancelled || b.checkedOut) continue;
+
+      // Stop retrying / warning spam after guest's 30-min patience expires (+ 2m grace)
+      if (b.arrivedAtMinutes !== null && now - b.arrivedAtMinutes >= this.config.guestWaitLimitMinutes + 2) {
+        b.waiting = false;
+        b.status = "walked_out";
+        this._log("warn", "assign", `Guest ${b.guest} (${b.booking_id}) waited over ${this.config.guestWaitLimitMinutes}m and likely left; stopping retries.`);
+        continue;
+      }
+
       if (!b.room || !b.assignedByAgent || b.assignedAtMinutes === null) continue;
       if (now - b.assignedAtMinutes < 4) continue;
 
@@ -444,6 +477,10 @@ export class HotelEngine extends EventEmitter {
   async applyNoticePlan(noticeId, customActions = null) {
     const notice = this.store.notices.find((n) => n.id === noticeId);
     if (!notice) throw new Error(`Notice ${noticeId} not found`);
+    // Idempotency guard: prevent double-click / duplicate execution
+    if (notice.applied && !Array.isArray(customActions)) {
+      return { notice, appliedDescriptions: notice.appliedActions || [], alreadyApplied: true };
+    }
 
     const actions = Array.isArray(customActions) ? customActions : notice.parsed?.actions || [];
     const deadline = notice.parsed?.deadlineMinutes ?? null;
@@ -461,17 +498,22 @@ export class HotelEngine extends EventEmitter {
 
     this._log("action", "notice", `Applied notice plan (${noticeId}): ${appliedDescriptions.join("; ") || "acknowledged"}`);
 
-    // Immediately trigger reassignment/repair/clean cycle if running!
-    if (this.store.dayStatus === "running") {
-      await this._processAssignments();
+    // Immediately trigger reassignment/repair/clean cycle if running (skip if a tick is already mid-flight!)
+    if (this.store.dayStatus === "running" && !this._ticking) {
+      this._ticking = true;
       try {
-        const roomsRes = await this.api.getRooms();
-        this.store.applyRoomsSnapshot(roomsRes);
-      } catch {
-        // next tick will refresh
+        await this._processAssignments();
+        try {
+          const roomsRes = await this.api.getRooms();
+          this.store.applyRoomsSnapshot(roomsRes);
+        } catch {
+          // next tick will refresh
+        }
+        await this._processRepairs();
+        await this._processCleaning();
+      } finally {
+        this._ticking = false;
       }
-      await this._processRepairs();
-      await this._processCleaning();
     }
     this.emitUpdate();
     return { notice, appliedDescriptions };
@@ -782,6 +824,13 @@ export class HotelEngine extends EventEmitter {
         }
       } catch (err) {
         this._log("error", "assign", `Failed assigning ${action.booking_id} -> ${action.room}: ${err.message}`);
+        if (/could not move|occupied|not available|not clean|dirty|taken/i.test(err.message || "")) {
+          this.lastRoomsFetchMs = 0;
+          const b = this.store.bookings[action.booking_id];
+          if (b && !b.rejectedRooms?.includes(action.room)) {
+            b.rejectedRooms = [...(b.rejectedRooms || []), action.room];
+          }
+        }
       }
     }
   }

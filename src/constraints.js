@@ -352,7 +352,7 @@ function parseSizeAndFamilyConstraints(clause, c) {
 
 function parseQuietConstraints(clause, c) {
   const quietMatch =
-    /\b(?:quiet|peaceful|silent|light sleeper|sensitive to noise|hate[s]? noise|night shift|sleeping during the day|day sleeper|migraine|jet ?lag|studying|exams?|important calls?|video calls?|work(?:ing)? from room|baby sleeping|napping|rest|recovering)\b/i.test(
+    /\b(?:quiet|peaceful|silent|light sleeper|sensitive to noise|hate[s]? noise|night shift|sleeping during the day|day sleeper|migraine|jet ?lag|studying|exams?|important calls?|video calls?|work(?:ing)? from room|baby sleeping|napping|rest|recovering|keeps?\s+(?:me|us)\s+awake|(?:street|traffic|road)\s+noise)\b/i.test(
       clause
     ) ||
     /\b(?:away from|far from|not near|avoid)\b[^.;]{0,25}\b(?:noise|noisy|street|road|traffic|lobby|reception|entrance|bar|restaurant|stairs|stairwell|elevator|lift|pool|kitchen|service|rubbish|trash)\b/i.test(

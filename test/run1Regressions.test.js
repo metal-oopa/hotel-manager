@@ -37,23 +37,33 @@ test("stateStore deduplicates string event_ids and prevents out-of-order booking
   assert.equal(store.bookings.B4009.guest, "Arjun Young");
 });
 
-test("engine auto-paginates GET /bookings when pagination metadata is present", async () => {
+test("engine auto-paginates GET /bookings using Run 2's exact { page, pages } schema", async () => {
   const app = express();
   app.get("/bookings", (req, res) => {
     const page = Number(req.query.page || 1);
     if (page === 1) {
       res.json({
+        report_time: "06:00",
         hotel_time: "06:10",
         page: 1,
-        total_pages: 2,
-        bookings: [{ booking_id: "B1", guest: "Page One", room_type: "single", status: "expected" }],
+        pages: 3,
+        bookings: [{ booking_id: "B1", guest: "Page One", room_type: "single", status: "in_house", room: 201 }],
+      });
+    } else if (page === 2) {
+      res.json({
+        report_time: "06:00",
+        hotel_time: "06:10",
+        page: 2,
+        pages: 3,
+        bookings: [{ booking_id: "B4756", guest: "Zoe Quinn", room_type: "family", status: "expected", comment: "Street noise keeps me awake, so please put us on floor 3 or higher." }],
       });
     } else {
       res.json({
+        report_time: "06:00",
         hotel_time: "06:10",
-        page: 2,
-        total_pages: 2,
-        bookings: [{ booking_id: "B2", guest: "Page Two", room_type: "double", status: "expected", comment: "Wheelchair user." }],
+        page: 3,
+        pages: 3,
+        bookings: [{ booking_id: "B4759", guest: "Jack Lopez", room_type: "double", step_free: true, status: "expected", comment: "Cannot use stairs." }],
       });
     }
   });
@@ -72,12 +82,33 @@ test("engine auto-paginates GET /bookings when pagination metadata is present", 
   try {
     await engine._refreshBookings();
     assert.ok(engine.store.bookings.B1);
-    assert.ok(engine.store.bookings.B2);
-    assert.equal(engine.store.bookings.B2.constraints.requireFloor1, true);
+    assert.ok(engine.store.bookings.B4756);
+    assert.ok(engine.store.bookings.B4759);
+    assert.ok(engine.store.bookings.B4756.constraints.avoidFloors.includes(2));
+    assert.equal(engine.store.bookings.B4759.constraints.requireFloor1, true);
   } finally {
     engine.stop();
     server.close();
   }
+});
+
+test("applyNoticePlan is idempotent when clicked multiple times", async () => {
+  const config = loadConfig();
+  config.stateFile = path.join(os.tmpdir(), `azzurro-idemp-${Date.now()}.json`);
+  const engine = new HotelEngine(config);
+  engine.store.applyEvent({
+    event_id: "E36",
+    type: "notice",
+    occurred_at: "14:15",
+    data: { text: "Rooms 204 and 402 must be empty and clean by 17:13." },
+  });
+  await engine._processPendingNotices();
+  const noticeId = engine.store.notices[0].id;
+  const first = await engine.applyNoticePlan(noticeId);
+  const second = await engine.applyNoticePlan(noticeId);
+  assert.equal(first.alreadyApplied, undefined);
+  assert.equal(second.alreadyApplied, true);
+  engine.stop();
 });
 
 test("createRunLogger creates a new timestamped log file and tees console output", () => {

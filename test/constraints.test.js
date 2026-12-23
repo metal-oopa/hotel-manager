@@ -87,4 +87,15 @@ test("Run 1 regression comments parsed accurately", () => {
     comment: "My father uses a wheelchair.",
   });
   assert.equal(aisha.requireFloor1, true);
+
+  // Zoe Quinn (Run 2)
+  const zoe = parseBookingConstraints({
+    booking_id: "B4756",
+    room_type: "family",
+    comment: "Street noise keeps me awake, so please put us on floor 3 or higher.",
+  });
+  assert.ok(zoe.avoidFloors.includes(1));
+  assert.ok(zoe.avoidFloors.includes(2));
+  assert.equal(zoe.highFloor, true);
+  assert.equal(zoe.quiet, true);
 });
