@@ -1,4 +1,4 @@
-# Azzurro Hotel — Autonomous Operations Agent & Console
+# Azzurro Hotel, An Autonomous Operations Agent & Console
 
 A Node.js & Express.js application that runs the Azzurro Hotel API autonomously while giving the operator a live front-desk operations console for mid-day notices, SLA monitoring, and instant manual overrides.
 
@@ -11,6 +11,10 @@ A Node.js & Express.js application that runs the Azzurro Hotel API autonomously 
 - **Message classifier, escalation guard & repair queue** (`src/messageAnalyzer.js`): Classifies messages into the exact 8 valid topics (`room_problem`, `noise`, `late_arrival`, `early_checkin`, `refund`, `lost_property`, `safety`, `question`), replies to `safety` messages first (< 30m SLA), sets `escalate: true` **only** for `safety` or `refund`, prevents false positives like `"in-room safe jammed"` or `"not asking for a refund"`, scrubs any accidental refund promises, and queues physical defects for the repair person.
 - **Cleaning & repair schedulers** (`src/scheduler.js`): Never sends a cleaner into an occupied room; enforces cleaner (2 × 30m, 4h SLA) and repair (1 × 45m, 2h SLA) capacity caps, prioritizing waiting guests, safety hazards, held rooms, and earliest SLA deadlines.
 - **Mid-day notice engine & Express console** (`src/noticeParser.js`, `src/server.js`, `public/`): Parses plain-English notices (water leaks, floor/room closures, evacuations, lift outages, cleaner shortages, VIP holds, noise) with deadline extraction and one-click plan execution from the browser dashboard at `http://localhost:3000`.
+
+## Dashboard UI
+
+<img width="1706" height="1321" alt="image" src="https://github.com/user-attachments/assets/74bd73f8-fc60-4e83-818c-96b0005eaaa8" />
 
 ## Quick Start
 
