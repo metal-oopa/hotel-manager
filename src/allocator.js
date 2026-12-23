@@ -209,17 +209,13 @@ export function computeRoomAssignments(store, config) {
     const isEvac = evacIds.has(b.booking_id);
     if (!isEvac && !immediateRoomSet.has(chosen) && !fallbackAllCleanSet.has(chosen)) continue;
 
-    // Skip if booking is already assigned to this exact room (unless waiting and server hasn't seated them? No, if API already has booking.room===chosen and clean free, still skip redundant POST /assign!)
+    // Skip if booking is already assigned to this exact room AND it hasn't been rejected
     if (b.room === chosen && !b.waiting) continue;
-    // Wait: if guest IS waiting even though b.room === chosen, check if chosen is actually clean+free (maybe server just needs re-assign? If b.assignedByAgent already matches chosen within 1 min, don't spam POST /assign)
-    if (
-      b.room === chosen &&
-      b.waiting &&
-      b.assignedByAgent &&
-      b.assignedAtMinutes !== null &&
-      now - b.assignedAtMinutes <= 2
-    ) {
-      continue;
+    if (b.room === chosen && b.waiting) {
+      // Wait up to 4 hotel minutes for /rooms to confirm seating before treating it as rejected
+      if (b.assignedByAgent && b.assignedAtMinutes !== null && now - b.assignedAtMinutes < 4) {
+        continue;
+      }
     }
 
     const isMove = Boolean(b.inHouse && b.room && b.room !== chosen);
@@ -264,6 +260,7 @@ function isHardSuitable(booking, room, context) {
   const rank = ROOM_TYPE_RANK[room.type] || room.rank || 1;
   const minRank = c.minRoomRank || ROOM_TYPE_RANK[booking.room_type] || 1;
 
+  if (booking.rejectedRooms && booking.rejectedRooms.includes(room.room)) return false;
   if (rank < minRank) return false;
   if ((booking.step_free || c.requireFloor1) && room.floor !== 1) return false;
   if (c.requireRoom && room.room !== c.requireRoom) return false;
@@ -327,12 +324,27 @@ function scorePair(booking, room, context) {
   const rank = room.rank || ROOM_TYPE_RANK[room.type] || 1;
   const minRank = c.minRoomRank || ROOM_TYPE_RANK[booking.room_type] || 1;
 
+  // Hard reject any room that the hotel server already refused for this guest
+  if (booking.rejectedRooms && booking.rejectedRooms.includes(room.room)) return BIG_INFEASIBLE;
+
   // Hard constraint: room must be big enough
   if (rank < minRank) return BIG_INFEASIBLE;
   // Hard constraint: step_free or explicit floor 1 requirement
   if ((booking.step_free || c.requireFloor1) && room.floor !== 1) return BIG_INFEASIBLE;
   // Hard constraint: avoid room blocked by elevator outage? Only soft-hard (very high cost so we never leave someone homeless if all lower floors full!)
   let cost = 0;
+
+  // Defensive rule for UNKNOWN bookings (profile missing because /bookings lagged/truncated):
+  // Prefer floor 1 (satisfies wheelchair/low-floor) and LARGER room (family > double > single)
+  // so an un-synced guest is never rejected as too small or wrong floor!
+  if (booking.roomTypeKnown === false || booking.profileKnown === false) {
+    if (rank === 3) cost -= 240;
+    else if (rank === 2) cost -= 140;
+    else cost += 260;
+    if (room.floor === 1) cost -= 180;
+    else if (room.floor === 2) cost -= 80;
+    else cost += 120 * (room.floor - 2);
+  }
 
   if (context.elevatorLimit !== null && room.floor > context.elevatorLimit && !context.evacIds.has(booking.booking_id)) {
     cost += 2000;
@@ -400,9 +412,11 @@ function scorePair(booking, room, context) {
     else cost -= 60;
   }
 
-  // Room size efficiency: preserve double and especially family rooms!
+  // Room size efficiency: preserve double and especially family rooms for KNOWN bookings!
   const rankDiff = rank - minRank;
-  if (c.preferFamily && rank >= 3) {
+  if (booking.roomTypeKnown === false || booking.profileKnown === false) {
+    // Already rewarded larger rooms above; skip upgrade penalty
+  } else if (c.preferFamily && rank >= 3) {
     cost -= 160;
   } else if (c.preferDouble && rank >= 2) {
     cost -= 80;
@@ -414,7 +428,7 @@ function scorePair(booking, room, context) {
   }
 
   // Preserve Floor 1 for step_free guests! (Huge hotel ops win)
-  if (!booking.step_free && !c.requireFloor1 && !c.lowFloor && room.floor === 1) {
+  if (booking.profileKnown !== false && !booking.step_free && !c.requireFloor1 && !c.lowFloor && room.floor === 1) {
     cost += context.scarcityFloor1 ? 360 : 120;
   }
 
@@ -455,7 +469,7 @@ function scorePair(booking, room, context) {
   }
 
   // Anti-churn inertia: strongly reward staying in the booking's already-assigned room if it's still good!
-  if (booking.room === room.room && !context.evacIds.has(booking.booking_id)) {
+  if (booking.room === room.room && !context.evacIds.has(booking.booking_id) && !(booking.rejectedRooms || []).includes(room.room)) {
     cost -= 240;
   }
 

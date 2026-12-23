@@ -60,3 +60,31 @@ test("baby cot / family request prefers family room", () => {
   assert.equal(c.preferFamily, true);
   assert.equal(c.preferMinRank, 3);
 });
+
+test("Run 1 regression comments parsed accurately", () => {
+  // Daniel Okafor
+  const daniel = parseBookingConstraints({
+    booking_id: "B4001",
+    room_type: "single",
+    comment: "My sister is joining me now, so we need a bigger bed than I booked.",
+  });
+  assert.ok(daniel.minRoomRank >= 2, `Expected rank >= 2, got ${daniel.minRoomRank}`);
+
+  // Maria Evans
+  const maria = parseBookingConstraints({
+    booking_id: "B3987",
+    room_type: "single",
+    comment: "I am scared of heights, nothing above the second floor please.",
+  });
+  assert.ok(maria.avoidFloors.includes(3));
+  assert.ok(maria.avoidFloors.includes(4));
+  assert.deepEqual(maria.allowedFloors, [1, 2]);
+
+  // Aisha Okafor
+  const aisha = parseBookingConstraints({
+    booking_id: "B3977",
+    room_type: "single",
+    comment: "My father uses a wheelchair.",
+  });
+  assert.equal(aisha.requireFloor1, true);
+});

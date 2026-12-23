@@ -47,7 +47,8 @@ export class HotelStateStore {
     this.hotelTimeRaw = null;
     this.hotelMinutes = null;
     this.dayStatus = "standby"; // standby | running | finished
-    this.lastEventId = 0;
+    this.lastEventId = 0; // opaque cursor returned by res.next (numeric or string)
+    this.seenEventIds = new Set(); // deduplicates string event_ids like "E8", "E11", "E4"
     this.apiRoomsSynced = false;
     this.apiBookingsSynced = false;
     this.lastRoomsSyncAt = null;
@@ -105,7 +106,8 @@ export class HotelStateStore {
       this.hotelTimeRaw = saved.hotelTimeRaw ?? null;
       this.hotelMinutes = saved.hotelMinutes ?? null;
       this.dayStatus = saved.dayStatus || "standby";
-      this.lastEventId = Number(saved.lastEventId || 0);
+      this.lastEventId = saved.lastEventId ?? 0;
+      this.seenEventIds = new Set(Array.isArray(saved.seenEventIds) ? saved.seenEventIds : []);
       this.bookings = saved.bookings || {};
       this.messages = saved.messages || {};
       this.notices = Array.isArray(saved.notices) ? saved.notices : [];
@@ -138,6 +140,7 @@ export class HotelStateStore {
         hotelMinutes: this.hotelMinutes,
         dayStatus: this.dayStatus,
         lastEventId: this.lastEventId,
+        seenEventIds: [...this.seenEventIds].slice(-1000),
         rooms: this.rooms,
         bookings: this.bookings,
         messages: this.messages,
@@ -368,43 +371,63 @@ export class HotelStateStore {
     this.lastBookingsSyncAt = new Date().toISOString();
 
     for (const raw of list) {
-      if (!raw || !raw.booking_id) continue;
-      const id = String(raw.booking_id);
+      if (!raw || typeof raw !== "object") continue;
+      const rawId = raw.booking_id ?? raw.id ?? raw.ref;
+      if (!rawId) continue;
+      const id = String(rawId);
       const existing = this.bookings[id];
+      const commentVal = raw.comment ?? raw.notes ?? raw.request ?? raw.special_request;
+      const typeVal = raw.room_type ?? raw.type;
+      const guestVal = raw.guest ?? raw.name ?? raw.guest_name;
+      const arrivalVal = raw.arrival_time ?? raw.arrival;
+      const checkoutVal = raw.checkout_due ?? raw.checkout;
 
       if (!existing) {
-        this.bookings[id] = this._normalizeBooking(raw, { fromSnapshot: true });
+        this.bookings[id] = this._normalizeBooking(
+          {
+            ...raw,
+            booking_id: id,
+            guest: guestVal,
+            room_type: typeVal,
+            comment: commentVal,
+            arrival_time: arrivalVal,
+            checkout_due: checkoutVal,
+          },
+          { fromSnapshot: true, profileKnown: true }
+        );
       } else {
         // Only fill fields that were NOT modified by a fresher event!
         const protectedFields = existing.eventProtectedFields || {};
-        if (!existing.cancelled && raw.status === "cancelled") {
+        if (!existing.cancelled && /cancel/i.test(String(raw.status || ""))) {
           existing.cancelled = true;
           existing.status = "cancelled";
           existing.waiting = false;
         }
-        if (!existing.checkedOut && raw.status === "checked_out") {
+        if (!existing.checkedOut && /check(ed)?_?out|departed|left/i.test(String(raw.status || ""))) {
           existing.checkedOut = true;
           existing.inHouse = false;
           existing.status = "checked_out";
           existing.waiting = false;
         }
         if (!existing.cancelled && !existing.checkedOut) {
-          if (!protectedFields.guest && raw.guest !== undefined) existing.guest = raw.guest;
-          if (!protectedFields.room_type && raw.room_type !== undefined) {
-            existing.room_type = normalizeRoomType(raw.room_type);
+          if (!protectedFields.guest && guestVal !== undefined) existing.guest = guestVal;
+          if (!protectedFields.room_type && typeVal !== undefined) {
+            existing.room_type = normalizeRoomType(typeVal);
+            existing.roomTypeKnown = true;
           }
           if (!protectedFields.children && raw.children !== undefined) existing.children = Number(raw.children || 0);
           if (!protectedFields.step_free && raw.step_free !== undefined) existing.step_free = Boolean(raw.step_free);
           if (!protectedFields.nights && raw.nights !== undefined) existing.nights = Number(raw.nights || 1);
-          if (!protectedFields.comment && raw.comment !== undefined) existing.comment = String(raw.comment || "");
-          if (!protectedFields.arrival_time && raw.arrival_time !== undefined) {
-            existing.arrival_time = raw.arrival_time;
-            existing.arrival_minutes = parseHotelMinutes(raw.arrival_time);
+          if (!protectedFields.comment && commentVal !== undefined) existing.comment = String(commentVal || "");
+          if (!protectedFields.arrival_time && arrivalVal !== undefined) {
+            existing.arrival_time = arrivalVal;
+            existing.arrival_minutes = parseHotelMinutes(arrivalVal);
           }
-          if (!protectedFields.checkout_due && raw.checkout_due !== undefined) {
-            existing.checkout_due = raw.checkout_due;
-            existing.checkout_minutes = parseHotelMinutes(raw.checkout_due);
+          if (!protectedFields.checkout_due && checkoutVal !== undefined) {
+            existing.checkout_due = checkoutVal;
+            existing.checkout_minutes = parseHotelMinutes(checkoutVal);
           }
+          existing.profileKnown = true;
           // Only take snapshot room if we haven't assigned one locally AND guest isn't tracked in /rooms
           if (!protectedFields.room && !existing.room && raw.room !== undefined && raw.room !== null) {
             existing.room = normalizeRoomId(raw.room);
@@ -426,18 +449,21 @@ export class HotelStateStore {
     this.scheduleSave();
   }
 
-  _normalizeBooking(raw, { fromSnapshot = false } = {}) {
+  _normalizeBooking(raw, { profileKnown = false } = {}) {
     const statusRaw = String(raw.status || "confirmed").toLowerCase();
     const cancelled = /cancel/.test(statusRaw);
     const checkedOut = /check(ed)?_?out|departed|left/.test(statusRaw);
     const inHouse = /check(ed)?_?in|in_house|staying|occupied/.test(statusRaw);
     const arrivalTime = raw.arrival_time ?? raw.arrival ?? null;
     const checkoutDue = raw.checkout_due ?? raw.checkout ?? null;
+    const hasExplicitType = raw.room_type !== undefined && raw.room_type !== null && raw.room_type !== "";
 
     const booking = {
       booking_id: String(raw.booking_id),
       guest: raw.guest || raw.name || "Guest",
-      room_type: normalizeRoomType(raw.room_type),
+      room_type: hasExplicitType ? normalizeRoomType(raw.room_type) : "single",
+      roomTypeKnown: Boolean(hasExplicitType && (profileKnown || true)),
+      profileKnown: Boolean(profileKnown),
       children: Number(raw.children || 0),
       step_free: Boolean(raw.step_free),
       nights: Number(raw.nights || 1),
@@ -456,9 +482,12 @@ export class HotelStateStore {
       waiting: false,
       assignedByAgent: false,
       assignedAtMinutes: null,
-      eventProtectedFields: fromSnapshot ? {} : {},
+      rejectedRooms: [],
+      eventProtectedFields: {},
+      eventFieldTimes: {},
       constraints: null,
     };
+    if (!hasExplicitType) booking.roomTypeKnown = false;
     return booking;
   }
 
@@ -477,12 +506,19 @@ export class HotelStateStore {
 
   applyEvent(ev) {
     if (!ev) return { handled: false, kind: null };
-    const id = Number(ev.event_id);
-    if (Number.isFinite(id) && id <= this.lastEventId) {
-      return { handled: false, kind: "duplicate" };
-    }
-    if (Number.isFinite(id) && id > this.lastEventId) {
-      this.lastEventId = id;
+    const evIdStr = ev.event_id !== undefined && ev.event_id !== null ? String(ev.event_id) : null;
+    if (evIdStr) {
+      if (this.seenEventIds.has(evIdStr)) {
+        return { handled: false, kind: "duplicate" };
+      }
+      this.seenEventIds.add(evIdStr);
+      // Only treat purely numeric event_ids as cursor fallback
+      if (/^\d+$/.test(evIdStr)) {
+        const num = Number(evIdStr);
+        if (typeof this.lastEventId === "number" && num > this.lastEventId) {
+          this.lastEventId = num;
+        }
+      }
     }
 
     this.lastEventsSyncAt = new Date().toISOString();
@@ -499,14 +535,42 @@ export class HotelStateStore {
         const bId = String(data.booking_id || data.booking?.booking_id || "");
         if (!bId) break;
         const payload = data.booking ? { ...data.booking, booking_id: bId } : data;
-        const b = this._normalizeBooking(payload);
-        // Protect event fields against stale hourly /bookings
-        for (const k of ["guest", "room_type", "children", "step_free", "nights", "comment", "arrival_time", "checkout_due", "room"]) {
-          if (payload[k] !== undefined && payload[k] !== null) b.eventProtectedFields[k] = true;
+        const existing = this.bookings[bId];
+        if (!existing) {
+          const b = this._normalizeBooking(payload, { profileKnown: true });
+          for (const k of ["guest", "room_type", "children", "step_free", "nights", "comment", "arrival_time", "checkout_due", "room"]) {
+            if (payload[k] !== undefined && payload[k] !== null) {
+              b.eventProtectedFields[k] = true;
+              b.eventFieldTimes[k] = occurredMinutes ?? 0;
+            }
+          }
+          this.bookings[bId] = b;
+        } else {
+          // Out-of-order booking.created MUST NEVER undo cancelled/checkedOut/inHouse/waiting or newer fields!
+          if (payload.guest !== undefined && !existing.eventProtectedFields.guest) existing.guest = payload.guest;
+          if (payload.room_type !== undefined && !existing.eventProtectedFields.room_type) {
+            existing.room_type = normalizeRoomType(payload.room_type);
+            existing.roomTypeKnown = true;
+          }
+          if (payload.children !== undefined && !existing.eventProtectedFields.children) existing.children = Number(payload.children || 0);
+          if (payload.step_free !== undefined && !existing.eventProtectedFields.step_free) existing.step_free = Boolean(payload.step_free);
+          if (payload.nights !== undefined && !existing.eventProtectedFields.nights) existing.nights = Number(payload.nights || 1);
+          if (payload.comment !== undefined && !existing.eventProtectedFields.comment) existing.comment = String(payload.comment || "");
+          if (payload.arrival_time !== undefined && !existing.eventProtectedFields.arrival_time) {
+            existing.arrival_time = payload.arrival_time;
+            existing.arrival_minutes = parseHotelMinutes(payload.arrival_time);
+          }
+          existing.profileKnown = true;
+          for (const k of ["guest", "room_type", "children", "step_free", "nights", "comment", "arrival_time"]) {
+            if (payload[k] !== undefined && payload[k] !== null && !existing.eventProtectedFields[k]) {
+              existing.eventProtectedFields[k] = true;
+              existing.eventFieldTimes[k] = occurredMinutes ?? 0;
+            }
+          }
         }
-        this.bookings[bId] = b;
         this.recomputeAllConstraints();
-        this.log("info", "booking", `New booking ${bId} for ${b.guest} (${b.room_type}${b.step_free ? ", step-free" : ""})${b.comment ? ` — "${b.comment}"` : ""}`);
+        const cur = this.bookings[bId];
+        this.log("info", "booking", `New booking ${bId} for ${cur.guest} (${cur.room_type}${cur.step_free ? ", step-free" : ""})${cur.comment ? ` — "${cur.comment}"` : ""}${cur.cancelled ? " [already cancelled]" : ""}`);
         result.bookingId = bId;
         break;
       }
@@ -515,7 +579,8 @@ export class HotelStateStore {
         const bId = String(data.booking_id || "");
         if (!bId) break;
         if (!this.bookings[bId]) {
-          this.bookings[bId] = this._normalizeBooking({ booking_id: bId });
+          this.bookings[bId] = this._normalizeBooking({ booking_id: bId }, { profileKnown: false });
+          result.needsBookingsRefresh = true;
         }
         const b = this.bookings[bId];
         const changes =
@@ -525,9 +590,14 @@ export class HotelStateStore {
               ? { [data.field]: data.value }
               : Object.fromEntries(Object.entries(data).filter(([k]) => k !== "booking_id"));
 
+        b.eventFieldTimes = b.eventFieldTimes || {};
         for (const [k, v] of Object.entries(changes)) {
-          if (k === "room_type") b.room_type = normalizeRoomType(v);
-          else if (k === "children") b.children = Number(v || 0);
+          const prevT = b.eventFieldTimes[k];
+          if (prevT !== undefined && occurredMinutes !== null && occurredMinutes < prevT) continue;
+          if (k === "room_type") {
+            b.room_type = normalizeRoomType(v);
+            b.roomTypeKnown = true;
+          } else if (k === "children") b.children = Number(v || 0);
           else if (k === "step_free") b.step_free = Boolean(v);
           else if (k === "nights") b.nights = Number(v || 1);
           else if (k === "comment") b.comment = String(v || "");
@@ -549,6 +619,7 @@ export class HotelStateStore {
             }
           }
           b.eventProtectedFields[k] = true;
+          b.eventFieldTimes[k] = occurredMinutes ?? 0;
         }
         this.recomputeAllConstraints();
         this.log("info", "booking", `Booking ${bId} (${b.guest}) changed: ${JSON.stringify(changes)}`);
@@ -581,9 +652,12 @@ export class HotelStateStore {
         const bId = String(data.booking_id || "");
         if (bId) {
           if (!this.bookings[bId]) {
-            this.bookings[bId] = this._normalizeBooking({ booking_id: bId, status: "arrived" });
+            this.bookings[bId] = this._normalizeBooking({ booking_id: bId, status: "arrived" }, { profileKnown: false });
           }
           const b = this.bookings[bId];
+          if (!b.profileKnown || !b.roomTypeKnown) {
+            result.needsBookingsRefresh = true;
+          }
           b.arrivedAtMinutes = occurredMinutes ?? this.hotelMinutes;
           b.waiting = !b.inHouse;
           b.status = b.inHouse ? "checked_in" : "arrived";
@@ -598,7 +672,7 @@ export class HotelStateStore {
             }
           }
           this.metrics.guestsArrived += 1;
-          this.log("info", "arrival", `Guest ${b.guest} (${bId}) arrived${b.room ? ` — room ${b.room}` : " (needs room!)"}.`);
+          this.log("info", "arrival", `Guest ${b.guest} (${bId}${b.roomTypeKnown ? `, ${b.room_type}` : ", UNKNOWN profile!"}) arrived${b.room ? ` — room ${b.room}` : " (needs room!)"}.`);
           result.bookingId = bId;
         }
         break;
@@ -693,11 +767,11 @@ export class HotelStateStore {
 
       case "notice": {
         const text = String(data.text || ev.text || "").trim();
-        const noticeId = `notice-${id || Date.now()}`;
+        const noticeId = `notice-${evIdStr || Date.now()}`;
         if (!this.notices.some((n) => n.id === noticeId)) {
           const notice = {
             id: noticeId,
-            event_id: id,
+            event_id: evIdStr,
             text,
             occurredAt: ev.occurred_at || formatHotelMinutes(occurredMinutes),
             receivedMinutes: occurredMinutes ?? this.hotelMinutes ?? 0,
@@ -732,10 +806,8 @@ export class HotelStateStore {
       b.assignedByAgent = true;
       b.assignedAtMinutes = this.hotelMinutes;
       b.eventProtectedFields.room = true;
-      if (b.waiting && this.rooms[normRoom] && this.rooms[normRoom].clean && !this.rooms[normRoom].occupied_by) {
-        // Optimistically clear waiting flag; /rooms refresh confirms check-in
-        b.waiting = false;
-      }
+      // Do NOT clear b.waiting optimistically! Wait until GET /rooms confirms occupied_by === bookingId
+      // so rejected (too small / wrong floor) assignments are caught immediately.
     }
     this.metrics.assignmentsSent += 1;
     if (isMove) this.metrics.movesPerformed += 1;

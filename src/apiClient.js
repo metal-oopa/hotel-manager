@@ -10,7 +10,12 @@ export class HotelApiError extends Error {
     const text = typeof body === "string" ? body : JSON.stringify(body || "");
     this.isNoDayRunning = /no hotel day is running|not started|no active day/i.test(text);
     this.isDayFinished = /day has finished|day is over|day ended|already finished/i.test(text);
-    this.isAlreadyReplied = /already replied|already answered|duplicate reply/i.test(text);
+    this.isAlreadyReplied =
+      /already\s+(?:replied|answered|has\s+a\s+reply|been\s+(?:replied|answered))|this message already has a reply|duplicate\s+reply/i.test(
+        text
+      );
+    this.isAlreadyCleaning = /cleaner\s+is\s+already\s+in|already\s+(?:being\s+)?clean/i.test(text);
+    this.isAlreadyRepairing = /repair\s+(?:person|tech)?\s*(?:is\s+)?already|already\s+being\s+repaired/i.test(text);
     this.isAuthError = status === 401 || status === 403;
     this.retryable = status === 429 || status === 502 || status === 503 || status === 504 || status === 0;
   }
@@ -153,6 +158,8 @@ export class HotelApiClient {
           !apiErr.isDayFinished &&
           !apiErr.isAuthError &&
           !apiErr.isAlreadyReplied &&
+          !apiErr.isAlreadyCleaning &&
+          !apiErr.isAlreadyRepairing &&
           apiErr.retryable &&
           (apiErr.status !== 0 || allowNetworkRetry);
 
@@ -181,8 +188,9 @@ export class HotelApiClient {
     return data;
   }
 
-  getBookings() {
-    return this._request("GET", "/bookings", undefined, { maxRetries: 2 });
+  getBookings(query = "") {
+    const suffix = query ? (query.startsWith("?") ? query : `?${query}`) : "";
+    return this._request("GET", `/bookings${suffix}`, undefined, { maxRetries: 2 });
   }
 
   getEvents(after = 0) {
@@ -199,20 +207,22 @@ export class HotelApiClient {
   }
 
   cleanRoom(room) {
+    // Only retry 429 inside client; timeouts/5xx may already have dispatched the cleaner
     return this._request(
       "POST",
       "/clean",
       { room: this.formatRoomForApi(room) },
-      { maxRetries: 2, allowNetworkRetry: false }
+      { maxRetries: 0, allowNetworkRetry: false }
     );
   }
 
   repairRoom(room) {
+    // Only retry via outer loop after checking state; timeouts may already have dispatched repair
     return this._request(
       "POST",
       "/repair",
       { room: this.formatRoomForApi(room) },
-      { maxRetries: 2, allowNetworkRetry: false }
+      { maxRetries: 0, allowNetworkRetry: false }
     );
   }
 
@@ -226,8 +236,8 @@ export class HotelApiClient {
         topics: Array.isArray(topics) ? topics : [],
         escalate: Boolean(escalate),
       },
-      // Do NOT retry network ambiguity on non-idempotent POST /reply
-      { maxRetries: 2, allowNetworkRetry: false }
+      // NEVER auto-retry non-idempotent POST /reply on timeout or 5xx
+      { maxRetries: 0, allowNetworkRetry: false }
     );
   }
 }

@@ -85,10 +85,10 @@ export function parseBookingConstraints(booking, allBookings = []) {
 function parseAccessibilityConstraints(clause, c) {
   // Negated mobility phrasing doesn't usually apply, except "no stairs" IS a floor 1 requirement!
   const needsStepFree =
-    /\b(wheelchair|step[- ]?free|mobility|crutches|walker|walking frame|zimmer|bad knees?|bad hip|bad back|sore knees?|knee surgery|hip replacement|broken leg|broken ankle|ankle injury|leg injury|can'?t (?:do|use|climb|manage) (?:the )?stairs|cannot (?:do|use|climb|manage) (?:the )?stairs|unable to (?:do|use|climb|manage) (?:the )?stairs|no stairs|avoid stairs|struggles? with stairs|difficulty with stairs|disabled|accessible room|accessibility|easy access|no lift|hate[s]? lifts?|scared of lifts?|afraid of lifts?|claustrophobic in lifts?|elevator phobia|lift phobia)\b/i.test(
+    /\b(wheelchair|step[- ]?free|mobility|crutches|walker|walking frame|zimmer|bad knees?|bad hip|bad back|sore knees?|knee surgery|hip replacement|broken leg|broken ankle|ankle injury|leg injury|can'?t (?:do|use|climb|manage) (?:the )?stairs|cannot (?:do|use|climb|manage) (?:the )?stairs|unable to (?:do|use|climb|manage) (?:the )?stairs|no stairs|avoid stairs|struggles? with stairs|difficulty with stairs|disabled|accessible room|accessibility|easy access|no lift|hate[s]? lifts?|scared of lifts?|afraid of lifts?|claustrophobic in lifts?|elevator phobia|lift phobia|silla de ruedas|sin escaleras|fauteuil roulant|sans escalier|rollstuhl|keine treppen|sedia a rotelle)\b/i.test(
       clause
     ) ||
-    /\b(elderly|older guest|grandmother|grandfather|grandma|grandpa|90 years? old|8\d years? old)\b.*\b(stairs|floor|access|walk|lift)\b/i.test(
+    /\b(elderly|older guest|grandmother|grandfather|grandma|grandpa|father|mother|mum|mom|dad|90 years? old|8\d years? old)\b.*\b(stairs|floor|access|walk|lift|wheelchair|mobility|knee|hip|cane|stick)\b/i.test(
       clause
     ) ||
     /\b(stroller|pushchair|buggy|pram)\b/i.test(clause);
@@ -148,35 +148,68 @@ function parseFloorConstraints(clause, c) {
   }
 
   // Positive "above floor X" / "floor X or higher" / "higher than floor X"
-  const aboveMatch = clause.match(/\b(?:above|higher than)\s+floor\s*([1-3])\b/i);
-  if (aboveMatch) {
-    const minF = Number(aboveMatch[1]) + 1;
-    for (let f = 1; f < minF; f++) c.avoidFloors.push(f);
-    c.preferredFloors.push(4, 3);
-    c.highFloor = true;
-    c.notes.push(`above floor ${aboveMatch[1]}`);
+  const notAboveMatch = clause.match(
+    /\b(?:nothing|not|no\s+higher|don'?t\s+put\s+(?:me|us))\s+(?:above|higher\s+than)\s+(?:the\s+)?(1st|first|2nd|second|3rd|third|4th|fourth|[1-4](?:st|nd|rd|th)?)(?:\s+floor)?\b|\b(?:nothing|not)\s+above\s+floor\s*([1-3])\b/i
+  );
+  if (notAboveMatch) {
+    const raw = notAboveMatch[1] || notAboveMatch[2];
+    const maxF = Number(raw) || ordinalToFloor(raw);
+    if (maxF && maxF >= 1 && maxF <= 3) {
+      for (let f = maxF + 1; f <= 4; f++) c.avoidFloors.push(f);
+      const allowed = [];
+      for (let f = 1; f <= maxF; f++) allowed.push(f);
+      c.allowedFloors = c.allowedFloors ? c.allowedFloors.filter((f) => allowed.includes(f)) : allowed;
+      c.lowFloor = true;
+      c.notes.push(`nothing above floor ${maxF}`);
+    }
   }
 
-  const orHigherMatch = clause.match(/\bfloor\s*([2-4])\s+(?:or|and)\s+(?:higher|above|up)\b/i);
+  const notBelowMatch = clause.match(
+    /\b(?:nothing|not|at\s+least)\s+(?:below|lower\s+than)\s+(?:the\s+)?(1st|first|2nd|second|3rd|third|4th|fourth|[2-4](?:st|nd|rd|th)?)(?:\s+floor)?\b|\b(?:nothing|not)\s+below\s+floor\s*([2-4])\b/i
+  );
+  if (notBelowMatch) {
+    const raw = notBelowMatch[1] || notBelowMatch[2];
+    const minF = Number(raw) || ordinalToFloor(raw);
+    if (minF && minF >= 2 && minF <= 4) {
+      for (let f = 1; f < minF; f++) c.avoidFloors.push(f);
+      c.highFloor = true;
+      c.notes.push(`nothing below floor ${minF}`);
+    }
+  }
+
+  const aboveMatch = !notAboveMatch && clause.match(/\b(?:above|higher than)\s+(?:the\s+)?(?:floor\s*([1-3])|(1st|first|2nd|second|3rd|third)\s+floor)\b/i);
+  if (aboveMatch) {
+    const minF = (Number(aboveMatch[1]) || ordinalToFloor(aboveMatch[2])) + 1;
+    if (minF >= 2 && minF <= 4) {
+      for (let f = 1; f < minF; f++) c.avoidFloors.push(f);
+      c.preferredFloors.push(4, 3);
+      c.highFloor = true;
+      c.notes.push(`above floor ${minF - 1}`);
+    }
+  }
+
+  const orHigherMatch = clause.match(/\bfloor\s*([2-4])\s+(?:or|and)\s+(?:higher|above|up)\b|\b(2nd|second|3rd|third|4th|fourth)\s+floor\s+(?:or|and)\s+(?:higher|above|up)\b/i);
   if (orHigherMatch) {
-    const minF = Number(orHigherMatch[1]);
+    const minF = Number(orHigherMatch[1]) || ordinalToFloor(orHigherMatch[2]);
     for (let f = 1; f < minF; f++) c.avoidFloors.push(f);
     c.highFloor = true;
     c.notes.push(`floor ${minF} or higher`);
   }
 
   // Positive "below floor X" / "floor X or lower"
-  const belowMatch = clause.match(/\b(?:below|lower than)\s+floor\s*([2-4])\b/i);
+  const belowMatch = !notBelowMatch && clause.match(/\b(?:below|lower than)\s+(?:the\s+)?(?:floor\s*([2-4])|(2nd|second|3rd|third|4th|fourth)\s+floor)\b/i);
   if (belowMatch) {
-    const maxF = Number(belowMatch[1]) - 1;
-    for (let f = maxF + 1; f <= 4; f++) c.avoidFloors.push(f);
-    c.lowFloor = true;
-    c.notes.push(`below floor ${belowMatch[1]}`);
+    const maxF = (Number(belowMatch[1]) || ordinalToFloor(belowMatch[2])) - 1;
+    if (maxF >= 1 && maxF <= 3) {
+      for (let f = maxF + 1; f <= 4; f++) c.avoidFloors.push(f);
+      c.lowFloor = true;
+      c.notes.push(`below floor ${maxF + 1}`);
+    }
   }
 
-  const orLowerMatch = clause.match(/\bfloor\s*([1-3])\s+(?:or|and)\s+(?:lower|below)\b/i);
+  const orLowerMatch = clause.match(/\bfloor\s*([1-3])\s+(?:or|and)\s+(?:lower|below)\b|\b(1st|first|2nd|second|3rd|third)\s+floor\s+(?:or|and)\s+(?:lower|below)\b/i);
   if (orLowerMatch) {
-    const maxF = Number(orLowerMatch[1]);
+    const maxF = Number(orLowerMatch[1]) || ordinalToFloor(orLowerMatch[2]);
     for (let f = maxF + 1; f <= 4; f++) c.avoidFloors.push(f);
     c.lowFloor = true;
     c.notes.push(`floor ${maxF} or lower`);
@@ -223,13 +256,13 @@ function parseFloorConstraints(clause, c) {
     c.notes.push("low floor preferred");
   }
 
-  // Afraid of heights -> avoid top floor / high floors
+  // Afraid of heights -> low floor, avoid high floors (3 & 4)
   if (/\b(?:afraid of heights|scared of heights|fear of heights|vertigo|acrophobia)\b/i.test(clause)) {
     c.lowFloor = true;
     c.preferredFloors.push(1, 2);
-    c.avoidFloors.push(4);
+    c.avoidFloors.push(3, 4);
     c.tags.push("fear_of_heights");
-    c.notes.push("fear of heights (low floor, avoid 4)");
+    c.notes.push("fear of heights (floors 1-2 only)");
   }
 
   // Explicit "floor X" or ordinal ("2nd floor", "third floor", "4th floor")
@@ -288,25 +321,32 @@ function parseRoomNumberConstraints(clause, c) {
 }
 
 function parseSizeAndFamilyConstraints(clause, c) {
-  // Explicit need for family / double room
+  // Explicit need for family / bigger / larger room or bed ("bigger bed than I booked", "sister is joining")
   if (
-    /\b(?:need|require|must have|want|prefer|upgrade to)\b[^.;]{0,20}\b(?:a\s+)?family\s+room\b/i.test(clause) ||
+    /\b(?:need|require|must have|want|prefer|upgrade to)\b[^.;]{0,24}\b(?:a\s+)?family\s+(?:room|suite|bed)\b/i.test(clause) ||
     /\b(?:cot|crib|extra bed|rollaway|toddler|infant|newborn|baby|kids|children)\b/i.test(clause)
   ) {
     c.preferFamily = true;
     const isHard = /\b(?:need|require|must have|cot|crib|extra bed|rollaway)\b/i.test(clause);
     c.preferMinRank = Math.max(c.preferMinRank, 3);
     if (isHard && c.baseType !== "family") {
+      c.minRoomRank = Math.max(c.minRoomRank, Math.min(3, (ROOM_TYPE_RANK[c.baseType] || 1) + 1));
       c.tags.push("family_requested");
-      c.notes.push("family room strongly requested (cot/kids/space)");
+      c.notes.push("family/larger room required (cot/kids/space)");
     } else {
       c.notes.push("prefer family room");
     }
-  } else if (/\b(?:need|require|must have|want|prefer|upgrade to)\b[^.;]{0,20}\b(?:a\s+)?(?:double|queen|king|larger|bigger)\s+room\b/i.test(clause)) {
+  } else if (
+    /\b(?:need|require|must have|want|would like|upgrade(?:d)? to)\b[^.;]{0,25}\b(?:a\s+)?(?:double|queen|king|larger|bigger)\s+(?:room|bed|space)\b/i.test(clause) ||
+    /\b(?:bigger|larger)\s+(?:room|bed)\s+than\s+(?:i|we)\s+booked\b/i.test(clause) ||
+    /\b(?:is|are)\s+joining\s+(?:me|us)\b/i.test(clause)
+  ) {
+    const bumped = Math.min(3, Math.max(2, (ROOM_TYPE_RANK[c.baseType] || 1) + 1));
     c.preferDouble = true;
-    c.preferMinRank = Math.max(c.preferMinRank, 2);
+    c.preferMinRank = Math.max(c.preferMinRank, bumped);
+    c.minRoomRank = Math.max(c.minRoomRank, bumped);
     c.tags.push("larger_room");
-    c.notes.push("larger room requested (double+)");
+    c.notes.push(`larger room required (rank >= ${bumped})`);
   }
 }
 

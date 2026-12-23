@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
 import { loadConfig } from "../src/config.js";
 import { HotelStateStore } from "../src/stateStore.js";
 import { computeRoomAssignments } from "../src/allocator.js";
@@ -7,7 +9,7 @@ import { planCleanDispatches, planRepairDispatches } from "../src/scheduler.js";
 
 function makeStore() {
   const config = loadConfig();
-  config.stateFile = "NUL";
+  config.stateFile = path.join(os.tmpdir(), `azzurro-unit-${Date.now()}-${Math.random()}.json`);
   config.preassignWindowMinutes = 60;
   const store = new HotelStateStore(config);
   store.hotelMinutes = 10 * 60;
@@ -74,4 +76,15 @@ test("repair scheduler prioritizes safety urgency and caps at 1 active repair", 
   const dispatches = planRepairDispatches(store, config);
   assert.equal(dispatches.length, 1);
   assert.equal(dispatches[0].room, "304");
+});
+
+test("unknown booking prefers floor 1 family room and never re-uses rejected rooms", () => {
+  const { store, config } = makeStore();
+  store.applyEvent({ event_id: "E1", type: "guest.arrived", occurred_at: "10:00", data: { booking_id: "BUNK1" } });
+  const plan = computeRoomAssignments(store, config);
+  assert.equal(plan.actions[0].room, "105");
+
+  store.bookings.BUNK1.rejectedRooms = ["105", "104"];
+  const plan2 = computeRoomAssignments(store, config);
+  assert.ok(!["105", "104"].includes(plan2.actions[0].room));
 });

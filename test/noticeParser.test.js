@@ -38,3 +38,20 @@ test("respects negated close phrasing", () => {
   const p = parseNotice("False alarm: do not evacuate floor 2.", 13 * 60);
   assert.ok(!p.actions.some((a) => a.type === "evacuate_and_block_floors"));
 });
+
+test("Run 1 exact notice: safety inspector requires rooms 103 & 203 empty and clean at 16:41 for 1 hour", () => {
+  const p = parseNotice(
+    "A safety inspector is coming. Rooms 103 and 203 must be empty and clean at 16:41 and stay that way for one hour. Guests in those rooms need to be moved.",
+    13 * 60 + 41
+  );
+  assert.equal(p.confidence, "high");
+  assert.equal(p.deadlineFormatted, "16:41");
+  const evac = p.actions.find((a) => a.type === "evacuate_and_block_rooms");
+  assert.ok(evac, `Expected evacuate_and_block_rooms in ${JSON.stringify(p.actions)}`);
+  assert.deepEqual(evac.rooms, ["103", "203"]);
+  assert.equal(evac.untilMinutes, 17 * 60 + 41);
+  assert.equal(evac.noCleaners, false);
+  const clean = p.actions.find((a) => a.type === "priority_clean");
+  assert.ok(clean);
+  assert.deepEqual(clean.rooms, ["103", "203"]);
+});

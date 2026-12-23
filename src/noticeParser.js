@@ -106,30 +106,39 @@ export function parseNotice(text, currentMinutes = null) {
     confidence = "high";
   }
 
-  // 4. Close / evacuate / out-of-service / leak / hazard on specific rooms or floors
+  // 4. Close / evacuate / out-of-service / leak / hazard / safety inspection on specific rooms or floors
   const isClosureOrEvac =
     !isReopenNotice &&
     !isNegatedClose &&
-    /\b(?:water\s+leak|pipe\s+burst|burst\s+pipe|flood(?:ing|ed)?|fire|smoke|gas|power\s+out(?:age)?|no\s+power|electrical|fumigat\w*|pest\s+control|painting|renovat\w*|inspection|maintenance|closed|shut\s+down|out\s+of\s+(?:service|order|use)|unusable|unsafe|hazard|evacuat\w*|vacate|clear\s+(?:all\s+)?(?:guests|rooms|floor)|move\s+(?:all\s+|every\s+)?guests?\s+(?:off|out\s+of|from)|do\s+not\s+(?:use|assign|put|book|check\s+in)|don'?t\s+(?:use|assign|put|book)|keep\s+(?:it|them|floor\s+\d|rooms?\s+\d)\s+empty|no\s+guests?\s+on|empty\s+by|empty\s+before)\b/i.test(lower);
+    /\b(?:water\s+leak|pipe\s+burst|burst\s+pipe|flood(?:ing|ed)?|fire|smoke|gas|power\s+out(?:age)?|no\s+power|electrical|fumigat\w*|pest\s+control|painting|renovat\w*|inspect(?:or|ion)|maintenance|closed|shut\s+down|out\s+of\s+(?:service|order|use)|unusable|unsafe|hazard|evacuat\w*|vacate|clear\s+(?:all\s+)?(?:guests|rooms|floor)|move\s+(?:all\s+|every\s+)?guests?\s+(?:off|out\s+of|from)|guests?\s+in\s+(?:those|these|the)\s+rooms?\s+(?:need|must|have|should)\s+(?:to\s+)?be\s+moved|need(?:s)?\s+to\s+be\s+(?:moved|vacated|cleared|emptied|evacuated)|do\s+not\s+(?:use|assign|put|book|check\s+in)|don'?t\s+(?:use|assign|put|book)|must\s+be\s+(?:empty|vacant|clear|vacated)|be\s+(?:empty|vacant|clear)\s+(?:and\s+clean\s+)?(?:at|by|before|from|for)|stay\s+(?:that\s+way|empty|vacant|clear|closed)|keep\s+(?:it|them|floor\s+\d|rooms?\s+\d)\s+empty|no\s+guests?\s+on|empty\s+(?:at|by|before)|clean\s+and\s+empty|empty\s+and\s+clean)\b/i.test(lower);
 
   const shouldEvacuate =
-    /\b(?:evacuat\w*|vacate|move\s+(?:all\s+|every\s+)?guests?\s+(?:off|out\s+of|from)|clear\s+(?:all\s+)?guests?|nobody\s+(?:on|in)|no\s+guests?\s+(?:on|in)|empty\s+(?:by|before|the\s+floor|floor|rooms?)|water\s+leak|burst\s+pipe|flood\w*|gas|fire|smoke|fumigat\w*|power\s+out\w*|unsafe|hazard)\b/i.test(lower);
+    /\b(?:evacuat\w*|vacate|move\s+(?:all\s+|every\s+)?guests?\s+(?:off|out\s+of|from)|guests?\s+in\s+(?:those|these|the)\s+rooms?\s+(?:need|must|have|should)\s+(?:to\s+)?be\s+moved|need(?:s)?\s+to\s+be\s+(?:moved|vacated|cleared|emptied|evacuated)|clear\s+(?:all\s+)?guests?|nobody\s+(?:on|in)|no\s+guests?\s+(?:on|in)|must\s+be\s+(?:empty|vacant|clear)|empty\s+(?:at|by|before|the\s+floor|floor|rooms?|and\s+clean)|clean\s+and\s+empty|water\s+leak|burst\s+pipe|flood\w*|gas|fire|smoke|fumigat\w*|power\s+out\w*|unsafe|hazard)\b/i.test(lower);
+
+  // Extract hold-end time when phrasing says "at 16:41 and stay that way for one hour"
+  const stayDurationMins = extractDurationMinutes(lower);
+  const effectiveUntilMinutes =
+    timeRange?.end ??
+    (deadlineMinutes !== null && stayDurationMins !== null && /\b(?:stay|remain|keep)\b/i.test(lower)
+      ? deadlineMinutes + stayDurationMins
+      : null);
 
   const noCleaners =
     /\b(?:no\s+(?:one|staff|cleaners?)\s+(?:may|can|should)\s+enter|do\s+not\s+enter|no\s+entry|unsafe\s+for\s+staff|fumigat\w*|gas\s+leak|fire|smoke|chemical\s+spill)\b/i.test(lower);
 
   const isOnlyHoldForGroup =
     /\b(?:vip|group|conference|wedding|tour|delegation|reserve|hold)\b/i.test(lower) &&
-    !/\b(?:leak|flood|fire|gas|evacuat|vacate|out\s+of\s+service|closed|broken|pest|fumigat)\b/i.test(lower);
+    !/\b(?:leak|flood|fire|gas|evacuat|vacate|out\s+of\s+service|closed|broken|pest|fumigat|moved|inspector|inspection)\b/i.test(lower);
 
   if (isClosureOrEvac && !isOnlyHoldForGroup && !isLiftOut) {
     if (rooms.length > 0) {
       actions.push({
         type: shouldEvacuate ? "evacuate_and_block_rooms" : "block_rooms",
         rooms,
+        untilMinutes: effectiveUntilMinutes,
         noCleaners,
-        reason: raw.slice(0, 120),
-        description: `${shouldEvacuate ? "Block & evacuate" : "Block"} room${rooms.length > 1 ? "s" : ""} ${rooms.join(", ")}${noCleaners ? " (no staff entry)" : ""}`,
+        reason: raw.slice(0, 140),
+        description: `${shouldEvacuate ? "Block & evacuate" : "Block"} room${rooms.length > 1 ? "s" : ""} ${rooms.join(", ")}${effectiveUntilMinutes ? ` until ${formatHotelMinutes(effectiveUntilMinutes)}` : ""}${noCleaners ? " (no staff entry)" : ""}`,
       });
       confidence = "high";
     }
@@ -137,9 +146,10 @@ export function parseNotice(text, currentMinutes = null) {
       actions.push({
         type: shouldEvacuate ? "evacuate_and_block_floors" : "block_floors",
         floors,
+        untilMinutes: effectiveUntilMinutes,
         noCleaners,
-        reason: raw.slice(0, 120),
-        description: `${shouldEvacuate ? "Block & evacuate" : "Block"} floor${floors.length > 1 ? "s" : ""} ${floors.join(", ")}${noCleaners ? " (no staff entry)" : ""}`,
+        reason: raw.slice(0, 140),
+        description: `${shouldEvacuate ? "Block & evacuate" : "Block"} floor${floors.length > 1 ? "s" : ""} ${floors.join(", ")}${effectiveUntilMinutes ? ` until ${formatHotelMinutes(effectiveUntilMinutes)}` : ""}${noCleaners ? " (no staff entry)" : ""}`,
       });
       confidence = "high";
     }
@@ -298,13 +308,26 @@ Notice: "${text}"`,
 }
 
 function extractDeadlineMinutes(raw, currentMinutes) {
-  // Prioritize explicit deadline phrases first
-  const deadlineClause = raw.match(/\b(?:by|before|deadline(?:\s+is)?|no\s+later\s+than|until|within|in\s+the\s+next)\s+[^.,;\n]{1,30}/i);
+  // Prioritize explicit deadline phrases first ("at 16:41", "by 15:00", "before 14:30")
+  const deadlineClause = raw.match(/\b(?:by|before|at|deadline(?:\s+is)?|no\s+later\s+than|until|within|in\s+the\s+next)\s+[^.,;\n]{1,30}/i);
   if (deadlineClause) {
     const t = extractTimeFromText(deadlineClause[0], currentMinutes);
     if (t !== null) return t;
   }
   return extractTimeFromText(raw, currentMinutes);
+}
+
+function extractDurationMinutes(lower) {
+  const hrMatch = lower.match(/\bfor\s+(?:an?|one|two|three|four|\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\b/i);
+  if (hrMatch) {
+    const w = hrMatch[0].match(/(an?|one|two|three|four|\d+(?:\.\d+)?)/i)?.[1]?.toLowerCase();
+    const num = w === "a" || w === "an" ? 1 : wordToNum(w);
+    return Math.round(num * 60);
+  }
+  const minMatch = lower.match(/\bfor\s+(\d+)\s*(?:minutes?|mins?)\b/i);
+  if (minMatch) return Number(minMatch[1]);
+  if (/\bfor\s+half\s+an?\s+hour\b/i.test(lower)) return 30;
+  return null;
 }
 
 function extractFloors(lower) {

@@ -111,6 +111,8 @@ export function loadConfig() {
     guestWaitLimitMinutes: 30,
     noticeAutoApply: toBool(process.env.NOTICE_AUTO_APPLY, false),
     stateFile: path.resolve(process.cwd(), process.env.STATE_FILE || "./data/runtime-state.json"),
+    logDir: path.resolve(process.cwd(), process.env.LOG_DIR || "./logs"),
+    logToFile: toBool(process.env.LOG_TO_FILE, true),
     ai: {
       provider: aiProvider,
       geminiApiKey: geminiKey,

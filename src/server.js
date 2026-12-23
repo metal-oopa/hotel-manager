@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import express from "express";
 import { loadConfig, VALID_TOPICS } from "./config.js";
 import { HotelEngine } from "./hotelEngine.js";
+import { createRunLogger } from "./logger.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.resolve(__dirname, "../public");
@@ -179,17 +180,30 @@ export function createServer(config = loadConfig()) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const config = loadConfig();
+  const runLogger = createRunLogger({
+    logDir: config.logDir,
+    prefix: "run",
+    enabled: config.logToFile,
+  });
+  runLogger.installConsoleTee();
+
   const { app, engine } = createServer(config);
+  engine.setRunLogger(runLogger);
   const server = app.listen(config.port, () => {
     console.log(`\nAzzurro Hotel Operations Console running at http://localhost:${config.port}`);
     console.log(`Target API: ${config.hotelApiBase}`);
-    console.log(`AI enrichment: ${config.ai.enabled ? config.ai.provider : "disabled (pure deterministic mode)"}\n`);
+    console.log(`AI enrichment: ${config.ai.enabled ? config.ai.provider : "disabled (pure deterministic mode)"}`);
+    if (runLogger.filePath) {
+      console.log(`Run log file: ${runLogger.filePath}`);
+    }
+    console.log("");
     if (config.engineAutoStart) engine.start();
   });
 
   const shutdown = () => {
     console.log("\nShutting down cleanly...");
     engine.stop();
+    runLogger.restoreConsole();
     server.close(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);

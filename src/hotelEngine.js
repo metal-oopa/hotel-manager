@@ -37,6 +37,26 @@ export class HotelEngine extends EventEmitter {
     this._timer = null;
     this._ticking = false;
     this._aiEnrichedBookings = new Set();
+    this._loggedSchemas = new Set();
+    this._msgRetryAfterMs = new Map();
+    this.runLogger = null;
+  }
+
+  setRunLogger(logger) {
+    this.runLogger = logger;
+  }
+
+  _diag(tag, obj) {
+    const key = `${tag}`;
+    if (this._loggedSchemas.has(key)) return;
+    this._loggedSchemas.add(key);
+    try {
+      const msg = `[SCHEMA:${tag}] ${JSON.stringify(obj).slice(0, 1200)}`;
+      if (this.runLogger) this.runLogger.write(msg);
+      console.log(msg);
+    } catch {
+      // ignore
+    }
   }
 
   _handleHotelTime(raw) {
@@ -47,6 +67,8 @@ export class HotelEngine extends EventEmitter {
       this._log("warn", "system", `Detected new hotel day (clock jumped ${formatHotelMinutes(prev)} -> ${formatHotelMinutes(next)}). Resetting local state.`);
       this.store.resetInMemory();
       this._aiEnrichedBookings.clear();
+      this._loggedSchemas.clear();
+      this._msgRetryAfterMs.clear();
       this.lastRoomsFetchMs = 0;
       this.lastBookingsFetchMs = 0;
     }
@@ -95,6 +117,8 @@ export class HotelEngine extends EventEmitter {
     this.store.resetInMemory();
     this.store.saveNow();
     this._aiEnrichedBookings.clear();
+    this._loggedSchemas.clear();
+    this._msgRetryAfterMs.clear();
     this.lastRoomsFetchMs = 0;
     this.lastBookingsFetchMs = 0;
     this.lastStatusFetchMs = 0;
@@ -173,19 +197,24 @@ export class HotelEngine extends EventEmitter {
       const sawRoomChange = eventResults.some((r) =>
         ["guest.arrived", "guest.checked_out", "cleaning.finished", "repair.finished"].includes(r.kind)
       );
+      const sawUnknownBooking = eventResults.some((r) => r.needsBookingsRefresh);
 
       // 3. Refresh /rooms regularly or immediately when room-state events arrive
       if (sawRoomChange || !this.store.apiRoomsSynced || nowMs - this.lastRoomsFetchMs >= this.config.roomsRefreshMs) {
         this.lastRoomsFetchMs = nowMs;
         const roomsRes = await this.api.getRooms();
+        this._diag("rooms", {
+          keys: roomsRes && typeof roomsRes === "object" ? Object.keys(roomsRes) : typeof roomsRes,
+          count: Array.isArray(roomsRes) ? roomsRes.length : roomsRes?.rooms?.length ?? null,
+        });
         this.store.applyRoomsSnapshot(roomsRes);
+        this._detectRejectedAssignments();
       }
 
-      // 4. Refresh /bookings periodically (remember: hourly snapshot may be stale; store reconciles safely!)
-      if (!this.store.apiBookingsSynced || nowMs - this.lastBookingsFetchMs >= this.config.bookingsRefreshMs) {
+      // 4. Refresh /bookings periodically (or immediately if an unknown booking appeared!)
+      if (sawUnknownBooking || !this.store.apiBookingsSynced || nowMs - this.lastBookingsFetchMs >= this.config.bookingsRefreshMs) {
         this.lastBookingsFetchMs = nowMs;
-        const bookingsRes = await this.api.getBookings();
-        this.store.applyBookingsSnapshot(bookingsRes);
+        await this._refreshBookings();
       }
 
       // 5. Analyze new notices immediately (even while paused!)
@@ -242,9 +271,14 @@ export class HotelEngine extends EventEmitter {
       const before = this.store.lastEventId;
       const res = await this.api.getEvents(before);
       const events = Array.isArray(res) ? res : res?.events || [];
+      this._diag("events", {
+        keys: res && typeof res === "object" ? Object.keys(res) : typeof res,
+        count: events.length,
+        next: res?.next ?? res?.next_after ?? null,
+        sampleEvent: events[0] || null,
+      });
 
       if (events.length === 0) {
-        // Safety check: if a new day started with lower IDs while server already had high lastEventId
         break;
       }
 
@@ -252,8 +286,8 @@ export class HotelEngine extends EventEmitter {
         results.push(this.store.applyEvent(ev));
       }
 
-      const nextCursor = Number(res?.next ?? res?.next_after);
-      if (Number.isFinite(nextCursor) && nextCursor > this.store.lastEventId) {
+      const nextCursor = res?.next ?? res?.next_after ?? res?.next_cursor;
+      if (nextCursor !== undefined && nextCursor !== null && nextCursor !== before) {
         this.store.lastEventId = nextCursor;
       }
 
@@ -261,6 +295,110 @@ export class HotelEngine extends EventEmitter {
       if (this.store.lastEventId === before) break;
     }
     return results;
+  }
+
+  /**
+   * Fetch /bookings with automatic pagination detection (supports next/next_cursor/page/offset)
+   * and log exact response shape once per day so truncated/paginated reports are never missed.
+   */
+  async _refreshBookings() {
+    const allBookings = [];
+    const seenCursors = new Set();
+    let query = "";
+    let pages = 0;
+
+    while (pages < 10) {
+      pages += 1;
+      const res = await this.api.getBookings(query);
+      const list = Array.isArray(res)
+        ? res
+        : res?.bookings || res?.data || res?.items || res?.results || [];
+
+      if (pages === 1) {
+        this._diag("bookings", {
+          keys: res && typeof res === "object" ? Object.keys(res) : typeof res,
+          count: list.length,
+          total: res?.total ?? res?.total_count ?? res?.count ?? null,
+          next: res?.next ?? res?.next_cursor ?? res?.next_page ?? res?.cursor ?? null,
+          has_more: res?.has_more ?? null,
+          page: res?.page ?? null,
+          total_pages: res?.total_pages ?? null,
+          sample: list[0] || null,
+          lastSample: list.length > 1 ? list[list.length - 1] : null,
+        });
+      }
+
+      allBookings.push(...list);
+
+      // Follow explicit pagination cursors returned by the API
+      const nextCursor = res?.next_cursor ?? res?.next ?? res?.next_page;
+      if (nextCursor !== undefined && nextCursor !== null && nextCursor !== "" && nextCursor !== false) {
+        const key = String(nextCursor);
+        if (seenCursors.has(key)) break;
+        seenCursors.add(key);
+        if (res?.next_cursor !== undefined) query = `cursor=${encodeURIComponent(key)}`;
+        else if (res?.next_page !== undefined) query = `page=${encodeURIComponent(key)}`;
+        else query = `after=${encodeURIComponent(key)}`;
+        if (list.length === 0) break;
+        continue;
+      }
+      if (res?.has_more && Number.isFinite(Number(res?.page))) {
+        const nextPage = Number(res.page) + 1;
+        query = `page=${nextPage}`;
+        continue;
+      }
+      if (res?.total_pages && res?.page && Number(res.page) < Number(res.total_pages)) {
+        query = `page=${Number(res.page) + 1}`;
+        continue;
+      }
+      if (res?.total && allBookings.length < Number(res.total) && list.length > 0) {
+        query = `offset=${allBookings.length}`;
+        continue;
+      }
+      break;
+    }
+
+    if (pages > 1) {
+      this._log("info", "bookings", `Loaded ${allBookings.length} bookings across ${pages} pages.`);
+    }
+    this.store.applyBookingsSnapshot({ bookings: allBookings });
+  }
+
+  /**
+   * Safety net: if a waiting guest was assigned a clean, free room and 4+ hotel minutes later
+   * GET /rooms STILL shows the room unoccupied, the hotel rejected that room (too small / wrong floor).
+   * Add it to rejectedRooms and bump minimum requirements so the next tick assigns a bigger / floor-1 room!
+   */
+  _detectRejectedAssignments() {
+    const now = this.store.hotelMinutes;
+    if (now === null) return;
+    for (const b of Object.values(this.store.bookings)) {
+      if (!b.waiting || b.inHouse || b.cancelled || b.checkedOut) continue;
+      if (!b.room || !b.assignedByAgent || b.assignedAtMinutes === null) continue;
+      if (now - b.assignedAtMinutes < 4) continue;
+
+      const r = this.store.rooms[b.room];
+      if (!r || !r.clean || (r.occupied_by && r.occupied_by !== b.booking_id)) continue;
+
+      b.rejectedRooms = Array.isArray(b.rejectedRooms) ? b.rejectedRooms : [];
+      if (!b.rejectedRooms.includes(b.room)) {
+        b.rejectedRooms.push(b.room);
+        this._log(
+          "warn",
+          "assign",
+          `Room ${b.room} (${r.type}, floor ${r.floor}) did not seat waiting guest ${b.guest} (${b.booking_id}) — marking rejected & promoting room size/floor.`
+        );
+        // Bump minimum room rank if a single/double was rejected!
+        if (b.constraints && r.rank < 3 && b.roomTypeKnown === false) {
+          b.constraints.minRoomRank = Math.max(b.constraints.minRoomRank || 1, r.rank + 1);
+        }
+        // If floor > 1 was rejected for unknown profile, also try floor 1!
+        if (b.constraints && r.floor > 1 && b.profileKnown === false) {
+          b.constraints.preferredFloors = [1, ...(b.constraints.preferredFloors || [])];
+        }
+      }
+      b.assignedAtMinutes = null;
+    }
   }
 
   async _enrichNewBookingComments() {
@@ -326,6 +464,12 @@ export class HotelEngine extends EventEmitter {
     // Immediately trigger reassignment/repair/clean cycle if running!
     if (this.store.dayStatus === "running") {
       await this._processAssignments();
+      try {
+        const roomsRes = await this.api.getRooms();
+        this.store.applyRoomsSnapshot(roomsRes);
+      } catch {
+        // next tick will refresh
+      }
       await this._processRepairs();
       await this._processCleaning();
     }
@@ -540,7 +684,7 @@ export class HotelEngine extends EventEmitter {
         if (targetRoom && this.store.rooms[targetRoom]) {
           const isDanger =
             analysis.topics.includes("safety") &&
-            /\b(?:gas|fire|smoke|sparks?|live\s+wire|exposed\s+wire|flood|broken\s+glass|shattered|won'?t\s+lock|broken\s+lock|ceiling|mould|mold)\b/i.test(
+            /\b(?:gas|fire|smoke|burning\s+smell|sparks?|live\s+wire|exposed\s+wire|flood|broken\s+glass|shattered|won'?t\s+lock|broken\s+lock|ceiling|mould|mold)\b/i.test(
               msg.text
             );
           this.store.markRepairRequested(targetRoom, {
@@ -559,6 +703,10 @@ export class HotelEngine extends EventEmitter {
         }
       }
 
+      // Check retry cooldown so transient timeouts never spam the API
+      const retryAfter = this._msgRetryAfterMs.get(msg.message_id) || 0;
+      if (Date.now() < retryAfter) continue;
+
       // Send reply (guarded against duplicate send & refund promises!)
       const payload = {
         message_id: msg.message_id,
@@ -574,6 +722,7 @@ export class HotelEngine extends EventEmitter {
         msg.replyPayload = payload;
         msg.repliedAt = this.store.hotelMinutes !== null ? formatHotelMinutes(this.store.hotelMinutes) : new Date().toISOString();
         msg.replyError = null;
+        this._msgRetryAfterMs.delete(msg.message_id);
         this.store.metrics.repliesSent += 1;
         if (payload.escalate) this.store.metrics.escalationsSent += 1;
         this._log(
@@ -584,9 +733,15 @@ export class HotelEngine extends EventEmitter {
       } catch (err) {
         if (err.isAlreadyReplied) {
           msg.replied = true;
-          msg.replyError = "Already replied on server.";
+          msg.replyPayload = payload;
+          msg.repliedAt = this.store.hotelMinutes !== null ? formatHotelMinutes(this.store.hotelMinutes) : new Date().toISOString();
+          msg.replyError = null;
+          this._msgRetryAfterMs.delete(msg.message_id);
+          this._log("info", "message", `Confirmed ${msg.message_id} was already replied on server; stopping retries.`);
         } else {
           msg.replyError = err.message;
+          // Back off 5s on transient errors/timeouts before checking again
+          this._msgRetryAfterMs.set(msg.message_id, Date.now() + 5000);
           this._log("error", "message", `Failed to reply to ${msg.message_id}: ${err.message}`);
         }
       } finally {
@@ -639,7 +794,12 @@ export class HotelEngine extends EventEmitter {
         this.store.markRepairDispatched(d.room);
         this._log("action", "repair", `Dispatched repair person to room ${d.room} (${d.reason})`);
       } catch (err) {
-        this._log("error", "repair", `Failed dispatching repair to room ${d.room}: ${err.message}`);
+        if (err.isAlreadyRepairing) {
+          this.store.markRepairDispatched(d.room);
+          this._log("info", "repair", `Confirmed repair already in progress in room ${d.room}.`);
+        } else {
+          this._log("error", "repair", `Failed dispatching repair to room ${d.room}: ${err.message}`);
+        }
       }
     }
   }
@@ -655,7 +815,12 @@ export class HotelEngine extends EventEmitter {
         this.store.markCleanDispatched(d.room);
         this._log("action", "cleaning", `Dispatched cleaner to room ${d.room} (${d.reason})`);
       } catch (err) {
-        this._log("error", "cleaning", `Failed dispatching cleaner to room ${d.room}: ${err.message}`);
+        if (err.isAlreadyCleaning) {
+          this.store.markCleanDispatched(d.room);
+          this._log("info", "cleaning", `Confirmed cleaner already inside room ${d.room}.`);
+        } else {
+          this._log("error", "cleaning", `Failed dispatching cleaner to room ${d.room}: ${err.message}`);
+        }
       }
     }
   }
