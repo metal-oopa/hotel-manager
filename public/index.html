@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Azzurro Hotel — Front Desk Operations Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar" aria-label="Hotel status bar">
+      <div class="topbar-brand">
+        <div class="brand-mark" aria-hidden="true">A</div>
+        <div>
+          <h1 class="brand-title">Azzurro Hotel</h1>
+          <div class="brand-status">
+            <span id="statusDot" class="status-dot standby"></span>
+            <span id="statusText">Connecting</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hotel-clock" aria-label="Hotel day progress">
+        <div class="clock-row">
+          <span class="clock-label">Hotel time</span>
+          <span id="hotelTime" class="clock-value">--:--</span>
+          <span id="clockSpan" class="clock-span">06:00 to 22:00</span>
+        </div>
+        <div class="clock-track" role="progressbar" aria-valuemin="360" aria-valuemax="1320" aria-valuenow="360">
+          <div id="clockFill" class="clock-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="staff-readout" title="Active cleaning and repair staff">
+          <span class="staff-item">Cleaners <strong id="cleanersStat">0/2</strong></span>
+          <span class="staff-item">Repair <strong id="repairersStat">0/1</strong></span>
+        </div>
+        <button id="pauseBtn" type="button" class="btn btn-secondary">Pause automation</button>
+        <button id="engineBtn" type="button" class="btn btn-primary">Start engine</button>
+      </div>
+    </header>
+
+    <main class="shell">
+      <section id="errorBanner" class="banner banner-info" hidden aria-live="polite"></section>
+      <section id="noticeContainer" class="notice-stack" aria-live="assertive"></section>
+
+      <div class="workspace">
+        <!-- Left column: Architectural 4-floor elevation board -->
+        <section class="panel board-panel" aria-labelledby="boardHeading">
+          <div class="panel-header">
+            <div>
+              <h2 id="boardHeading">Floor elevation</h2>
+              <p class="panel-subtitle">Click any room bay to inspect state, move guests, dispatch staff, or block access.</p>
+            </div>
+            <div class="legend" aria-label="Room status legend">
+              <span class="legend-item"><i class="swatch ready"></i>Clean free</span>
+              <span class="legend-item"><i class="swatch occupied"></i>Occupied</span>
+              <span class="legend-item"><i class="swatch dirty"></i>Needs clean</span>
+              <span class="legend-item"><i class="swatch issue"></i>Repair or blocked</span>
+            </div>
+          </div>
+
+          <div class="elevation-column-headers" aria-hidden="true">
+            <span class="floor-rail-spacer"></span>
+            <span>Unit 1 (single)</span>
+            <span>Unit 2 (single)</span>
+            <span>Unit 3 (double)</span>
+            <span>Unit 4 (double)</span>
+            <span>Unit 5 (family)</span>
+          </div>
+
+          <div id="roomBoard" class="elevation-board" role="grid" aria-label="Hotel rooms by floor"></div>
+
+          <div id="roomDrawer" class="room-drawer" hidden>
+            <div class="drawer-header">
+              <div>
+                <h3 id="drawerTitle">Room</h3>
+                <p id="drawerMeta" class="drawer-meta"></p>
+              </div>
+              <button id="closeDrawerBtn" type="button" class="btn btn-ghost">Close</button>
+            </div>
+            <div id="drawerBody" class="drawer-body"></div>
+          </div>
+        </section>
+
+        <!-- Right column: Live operational queues & overrides -->
+        <section class="panel ops-panel" aria-label="Operations panel">
+          <nav class="tab-bar" role="tablist" aria-label="Operations sections">
+            <button role="tab" aria-selected="true" data-tab="arrivals" class="tab-btn active">
+              Arrivals <span id="arrivalsBadge" class="tab-count">0</span>
+            </button>
+            <button role="tab" aria-selected="false" data-tab="messages" class="tab-btn">
+              Messages <span id="messagesBadge" class="tab-count">0</span>
+            </button>
+            <button role="tab" aria-selected="false" data-tab="staff" class="tab-btn">
+              Staff & SLA <span id="staffBadge" class="tab-count">0</span>
+            </button>
+            <button role="tab" aria-selected="false" data-tab="controls" class="tab-btn">
+              Controls
+            </button>
+            <button role="tab" aria-selected="false" data-tab="events" class="tab-btn">
+              Events
+            </button>
+          </nav>
+
+          <div id="tab-arrivals" class="tab-pane active" role="tabpanel"></div>
+          <div id="tab-messages" class="tab-pane" role="tabpanel" hidden></div>
+          <div id="tab-staff" class="tab-pane" role="tabpanel" hidden></div>
+          <div id="tab-controls" class="tab-pane" role="tabpanel" hidden></div>
+          <div id="tab-events" class="tab-pane" role="tabpanel" hidden></div>
+        </section>
+      </div>
+
+      <section class="panel log-panel" aria-labelledby="logHeading">
+        <div class="panel-header compact">
+          <h2 id="logHeading">Activity ledger</h2>
+          <div class="metrics-strip">
+            <span id="metricAssigned">0 assigned</span>
+            <span id="metricCleaned">0 cleaned</span>
+            <span id="metricRepaired">0 repaired</span>
+            <span id="metricReplied">0 replied</span>
+            <span id="metricEscalated">0 escalated</span>
+            <span id="metricRequests">0 API calls</span>
+          </div>
+        </div>
+        <div id="activityLog" class="activity-log"></div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

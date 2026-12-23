@@ -1,0 +1,77 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadConfig } from "../src/config.js";
+import { HotelStateStore } from "../src/stateStore.js";
+import { computeRoomAssignments } from "../src/allocator.js";
+import { planCleanDispatches, planRepairDispatches } from "../src/scheduler.js";
+
+function makeStore() {
+  const config = loadConfig();
+  config.stateFile = "NUL";
+  config.preassignWindowMinutes = 60;
+  const store = new HotelStateStore(config);
+  store.hotelMinutes = 10 * 60;
+  return { store, config };
+}
+
+test("allocator reserves floor 1 for step_free guest and puts quiet guest upstairs", () => {
+  const { store, config } = makeStore();
+  store.applyBookingsSnapshot([
+    { booking_id: "A", guest: "Step Free", room_type: "single", step_free: true, arrival_time: "10:15", comment: "" },
+    { booking_id: "B", guest: "Quiet Guest", room_type: "single", step_free: false, arrival_time: "10:15", comment: "Quiet room, not ground floor." },
+    { booking_id: "C", guest: "Family Guest", room_type: "family", step_free: false, arrival_time: "10:15", comment: "" },
+  ]);
+  const plan = computeRoomAssignments(store, config);
+  const byId = Object.fromEntries(plan.actions.map((a) => [a.booking_id, a.room]));
+  assert.ok(byId.A.startsWith("1"), `Expected floor 1 for step_free, got ${byId.A}`);
+  assert.ok(!byId.B.startsWith("1"), `Expected upper floor for quiet guest, got ${byId.B}`);
+  assert.ok(byId.C.endsWith("5"), `Expected family room (x05) for family booking, got ${byId.C}`);
+});
+
+test("allocator evacuates in-house guests from blocked floor without moving other guests", () => {
+  const { store, config } = makeStore();
+  store.rooms["305"].occupied_by = "G1";
+  store.rooms["204"].occupied_by = "G2";
+  store.applyBookingsSnapshot([
+    { booking_id: "G1", guest: "Floor 3 Family", room_type: "family", status: "in_house", room: 305 },
+    { booking_id: "G2", guest: "Floor 2 Stay", room_type: "double", status: "in_house", room: 204 },
+  ]);
+  store.rules.blockedFloors["3"] = { reason: "water leak", evacuate: true, untilMinutes: null };
+
+  const plan = computeRoomAssignments(store, config);
+  assert.equal(plan.evacuations.length, 1);
+  assert.equal(plan.evacuations[0].booking_id, "G1");
+  assert.ok(!plan.evacuations[0].toRoom.startsWith("3"));
+  assert.ok(plan.evacuations[0].toRoom.endsWith("5"));
+  assert.ok(!plan.actions.some((a) => a.booking_id === "G2"));
+});
+
+test("cleaner scheduler NEVER enters occupied rooms and respects 2-cleaner cap", () => {
+  const { store, config } = makeStore();
+  store.rooms["101"].clean = false;
+  store.rooms["101"].dirtySince = 9 * 60;
+  store.rooms["101"].occupied_by = "B999"; // OCCUPIED!
+
+  store.rooms["102"].clean = false;
+  store.rooms["102"].dirtySince = 7 * 60; // approaching SLA!
+
+  store.rooms["103"].clean = false;
+  store.rooms["103"].dirtySince = 9 * 60 + 30;
+
+  store.rooms["104"].clean = false;
+  store.rooms["104"].dirtySince = 9 * 60 + 45;
+
+  const dispatches = planCleanDispatches(store, config);
+  assert.equal(dispatches.length, 2);
+  assert.ok(!dispatches.some((d) => d.room === "101"));
+  assert.equal(dispatches[0].room, "102");
+});
+
+test("repair scheduler prioritizes safety urgency and caps at 1 active repair", () => {
+  const { store, config } = makeStore();
+  store.markRepairRequested("201", { reason: "loose lamp", urgency: "normal", requestedAt: 9 * 60 });
+  store.markRepairRequested("304", { reason: "sparking socket", urgency: "safety", requestedAt: 9 * 60 + 45, hazard: true });
+  const dispatches = planRepairDispatches(store, config);
+  assert.equal(dispatches.length, 1);
+  assert.equal(dispatches[0].room, "304");
+});
