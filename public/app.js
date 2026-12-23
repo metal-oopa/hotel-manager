@@ -11,6 +11,9 @@ const VALID_TOPICS = [
 
 let state = null;
 let selectedRoom = null;
+let drawerRenderedRoom = null;
+let drawerActionsKey = null;
+let drawerOptionsKey = null;
 let activeTab = "arrivals";
 let toastTimer = null;
 
@@ -185,19 +188,17 @@ function renderNotices() {
             <div class="item-sub">${escapeHtml(n.occurredAt || "")} — ${escapeHtml(deadline)} ${remaining ? `(${escapeHtml(remaining)})` : ""}</div>
           </div>
           <p class="notice-text">${escapeHtml(n.text)}</p>
-          ${
-            applied
-              ? `<div class="chip-row">${(n.appliedActions || []).map((a) => `<span class="chip green">${escapeHtml(a)}</span>`).join("")}</div>`
-              : actions.length > 0
-                ? `<ul class="notice-actions-list">${actions.map((a) => `<li>${escapeHtml(a.description || a.type)}</li>`).join("")}</ul>`
-                : `<p class="item-sub">${escapeHtml(n.parsed?.unmatchedWarning || "Review manually using the Controls tab.")}</p>`
-          }
+          ${applied
+          ? `<div class="chip-row">${(n.appliedActions || []).map((a) => `<span class="chip green">${escapeHtml(a)}</span>`).join("")}</div>`
+          : actions.length > 0
+            ? `<ul class="notice-actions-list">${actions.map((a) => `<li>${escapeHtml(a.description || a.type)}</li>`).join("")}</ul>`
+            : `<p class="item-sub">${escapeHtml(n.parsed?.unmatchedWarning || "Review manually using the Controls tab.")}</p>`
+        }
           <div class="notice-buttons">
-            ${
-              !applied && actions.length > 0
-                ? `<button type="button" class="btn btn-primary btn-sm" data-apply-notice="${escapeHtml(n.id)}">Apply suggested plan</button>`
-                : ""
-            }
+            ${!applied && actions.length > 0
+          ? `<button type="button" class="btn btn-primary btn-sm" data-apply-notice="${escapeHtml(n.id)}">Apply suggested plan</button>`
+          : ""
+        }
             <button type="button" class="btn btn-ghost btn-sm" data-dismiss-notice="${escapeHtml(n.id)}">Dismiss</button>
           </div>
         </article>
@@ -319,11 +320,17 @@ function renderRoomDrawer() {
   const drawer = el("roomDrawer");
   if (!selectedRoom) {
     drawer.hidden = true;
+    drawerRenderedRoom = null;
+    drawerActionsKey = null;
+    drawerOptionsKey = null;
     return;
   }
   const r = (state.rooms || []).find((x) => x.room === selectedRoom);
   if (!r) {
     drawer.hidden = true;
+    drawerRenderedRoom = null;
+    drawerActionsKey = null;
+    drawerOptionsKey = null;
     return;
   }
 
@@ -340,15 +347,35 @@ function renderRoomDrawer() {
   if (r.held) bits.push(`Held: ${r.holdReason || "yes"}`);
   el("drawerMeta").textContent = bits.join(", ");
 
-  const assignableBookings = (state.bookings || []).filter((b) => !b.cancelled && !b.checkedOut);
-  const opts = assignableBookings
-    .map((b) => `<option value="${escapeHtml(b.booking_id)}">${escapeHtml(b.booking_id)} — ${escapeHtml(b.guest)} (${escapeHtml(b.room_type)})</option>`)
-    .join("");
+  // Build drawer skeleton once per selected room so SSE updates never close the open dropdown
+  if (drawerRenderedRoom !== r.room) {
+    drawerRenderedRoom = r.room;
+    drawerActionsKey = null;
+    drawerOptionsKey = null;
+    el("drawerBody").innerHTML = `
+      <div id="drawerActions" class="drawer-actions"></div>
+      <div class="inline-form">
+        <select id="drBookingSelect" aria-label="Select booking to assign"></select>
+        <button type="button" class="btn btn-primary btn-sm" id="drAssignBtn">Assign</button>
+      </div>
+    `;
+    el("drAssignBtn").addEventListener("click", () => {
+      const bookingId = el("drBookingSelect").value;
+      if (!bookingId) return showToast("Pick a booking first.", true);
+      runAction("/api/override/assign", { booking_id: bookingId, room: r.room }, `Assigned ${bookingId} to ${r.room}.`);
+    });
+  }
 
-  el("drawerBody").innerHTML = `
-    <div class="drawer-actions">
-      <button type="button" class="btn btn-secondary btn-sm" id="drCleanBtn" ${r.occupied_by || r.clean || r.cleaner_inside ? "disabled" : ""}>Send cleaner</button>
-      <button type="button" class="btn btn-secondary btn-sm" id="drRepairBtn" ${r.repairInProgress ? "disabled" : ""}>Send repair person</button>
+  // Update action buttons independently only when their state actually changes
+  const cleanDisabled = Boolean(r.occupied_by || r.clean || r.cleaner_inside);
+  const repairDisabled = Boolean(r.repairInProgress);
+  const nextActionsKey = `${r.room}|${cleanDisabled}|${repairDisabled}|${Boolean(r.blocked)}|${Boolean(r.held)}`;
+  if (drawerActionsKey !== nextActionsKey) {
+    drawerActionsKey = nextActionsKey;
+    const actionsEl = el("drawerActions");
+    actionsEl.innerHTML = `
+      <button type="button" class="btn btn-secondary btn-sm" id="drCleanBtn" ${cleanDisabled ? "disabled" : ""}>Send cleaner</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="drRepairBtn" ${repairDisabled ? "disabled" : ""}>Send repair person</button>
       ${
         r.blocked
           ? `<button type="button" class="btn btn-secondary btn-sm" id="drUnblockBtn">Unblock room</button>`
@@ -360,28 +387,31 @@ function renderRoomDrawer() {
           ? `<button type="button" class="btn btn-ghost btn-sm" id="drUnholdBtn">Release hold</button>`
           : `<button type="button" class="btn btn-ghost btn-sm" id="drHoldBtn">Hold room</button>`
       }
-    </div>
-    <div class="inline-form">
-      <select id="drBookingSelect" aria-label="Select booking to assign">
-        <option value="">Assign booking to room ${escapeHtml(r.room)}...</option>
-        ${opts}
-      </select>
-      <button type="button" class="btn btn-primary btn-sm" id="drAssignBtn">Assign</button>
-    </div>
-  `;
+    `;
+    el("drCleanBtn")?.addEventListener("click", () => runAction("/api/override/clean", { room: r.room }, `Cleaner sent to ${r.room}.`));
+    el("drRepairBtn")?.addEventListener("click", () => runAction("/api/override/repair", { room: r.room }, `Repair sent to ${r.room}.`));
+    el("drBlockBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "block_rooms", rooms: [r.room], reason: "Manual block" }, `Room ${r.room} blocked.`));
+    el("drEvacBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "evacuate_and_block_rooms", rooms: [r.room], reason: "Manual evacuation" }, `Room ${r.room} blocked & evacuating.`));
+    el("drUnblockBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "unblock_rooms", rooms: [r.room] }, `Room ${r.room} unblocked.`));
+    el("drHoldBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "hold_rooms", rooms: [r.room], reason: "Manual hold" }, `Room ${r.room} held.`));
+    el("drUnholdBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "unhold_rooms", rooms: [r.room] }, `Released hold on room ${r.room}.`));
+  }
 
-  el("drCleanBtn")?.addEventListener("click", () => runAction("/api/override/clean", { room: r.room }, `Cleaner sent to ${r.room}.`));
-  el("drRepairBtn")?.addEventListener("click", () => runAction("/api/override/repair", { room: r.room }, `Repair sent to ${r.room}.`));
-  el("drBlockBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "block_rooms", rooms: [r.room], reason: "Manual block" }, `Room ${r.room} blocked.`));
-  el("drEvacBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "evacuate_and_block_rooms", rooms: [r.room], reason: "Manual evacuation" }, `Room ${r.room} blocked & evacuating.`));
-  el("drUnblockBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "unblock_rooms", rooms: [r.room] }, `Room ${r.room} unblocked.`));
-  el("drHoldBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "hold_rooms", rooms: [r.room], reason: "Manual hold" }, `Room ${r.room} held.`));
-  el("drUnholdBtn")?.addEventListener("click", () => runAction("/api/rules/action", { type: "unhold_rooms", rooms: [r.room] }, `Released hold on room ${r.room}.`));
-  el("drAssignBtn")?.addEventListener("click", () => {
-    const bookingId = el("drBookingSelect").value;
-    if (!bookingId) return showToast("Pick a booking first.", true);
-    runAction("/api/override/assign", { booking_id: bookingId, room: r.room }, `Assigned ${bookingId} to ${r.room}.`);
-  });
+  // Update dropdown options only when list changes AND dropdown is not focused/open
+  const select = el("drBookingSelect");
+  const assignableBookings = (state.bookings || []).filter((b) => !b.cancelled && !b.checkedOut);
+  const nextOptionsKey = `${r.room}|${assignableBookings.map((b) => `${b.booking_id}:${b.guest}:${b.room_type}`).join(",")}`;
+  if (select && drawerOptionsKey !== nextOptionsKey && document.activeElement !== select) {
+    const prevValue = select.value;
+    drawerOptionsKey = nextOptionsKey;
+    const opts = assignableBookings
+      .map((b) => `<option value="${escapeHtml(b.booking_id)}">${escapeHtml(b.booking_id)} — ${escapeHtml(b.guest)} (${escapeHtml(b.room_type)})</option>`)
+      .join("");
+    select.innerHTML = `<option value="">Assign booking to room ${escapeHtml(r.room)}...</option>${opts}`;
+    if (prevValue && assignableBookings.some((b) => b.booking_id === prevValue)) {
+      select.value = prevValue;
+    }
+  }
 }
 
 async function runAction(url, body, okMsg) {
@@ -483,11 +513,10 @@ function renderMessagesTab() {
             ${topics.map((t) => `<span class="chip ${t === "safety" || t === "refund" ? "red" : "blue"}">${escapeHtml(t)}</span>`).join("")}
             ${escalated ? '<span class="chip red">Escalated</span>' : '<span class="chip">Not escalated</span>'}
           </div>
-          ${
-            m.replied && m.replyPayload?.text
-              ? `<div class="item-sub" style="padding-top:2px"><strong>Reply:</strong> ${escapeHtml(m.replyPayload.text)}</div>`
-              : `<button type="button" class="btn btn-secondary btn-sm" data-open-reply="${escapeHtml(m.message_id)}">Send manual reply</button>`
-          }
+          ${m.replied && m.replyPayload?.text
+          ? `<div class="item-sub" style="padding-top:2px"><strong>Reply:</strong> ${escapeHtml(m.replyPayload.text)}</div>`
+          : `<button type="button" class="btn btn-secondary btn-sm" data-open-reply="${escapeHtml(m.message_id)}">Send manual reply</button>`
+        }
           ${m.replyError ? `<div class="item-sub" style="color:var(--issue-ink)">${escapeHtml(m.replyError)}</div>` : ""}
         </article>
       `;
@@ -519,12 +548,11 @@ function renderStaffTab() {
   pane.innerHTML = `
     <div class="control-group">
       <h3>Repairs (${state.staff.repairersActive}/${state.staff.repairersMax} active)</h3>
-      ${
-        repairRooms.length === 0
-          ? '<p class="item-sub">No pending or active repairs.</p>'
-          : repairRooms
-              .map(
-                (r) => `
+      ${repairRooms.length === 0
+      ? '<p class="item-sub">No pending or active repairs.</p>'
+      : repairRooms
+        .map(
+          (r) => `
             <div class="item-card ${r.repairUrgency === "safety" ? "danger" : ""}">
               <div class="item-head">
                 <span class="item-title">Room ${escapeHtml(r.room)}</span>
@@ -533,18 +561,17 @@ function renderStaffTab() {
               <div class="item-sub">${escapeHtml(r.repairReason || "Reported issue")}</div>
               ${!r.repairInProgress ? `<button type="button" class="btn btn-secondary btn-sm" data-repair-room="${escapeHtml(r.room)}">Dispatch repair</button>` : ""}
             </div>`
-              )
-              .join("")
-      }
+        )
+        .join("")
+    }
     </div>
     <div class="control-group">
       <h3>Housekeeping queue (${state.staff.cleanersActive}/${state.staff.cleanersMax} active)</h3>
-      ${
-        dirtyRooms.length === 0
-          ? '<p class="item-sub">All rooms are clean.</p>'
-          : dirtyRooms
-              .map(
-                (r) => `
+      ${dirtyRooms.length === 0
+      ? '<p class="item-sub">All rooms are clean.</p>'
+      : dirtyRooms
+        .map(
+          (r) => `
             <div class="item-card">
               <div class="item-head">
                 <span class="item-title">Room ${escapeHtml(r.room)} (${escapeHtml(r.type)})</span>
@@ -553,9 +580,9 @@ function renderStaffTab() {
               <div class="item-sub">${r.occupied_by ? "Occupied — wait until checkout!" : "Vacant"}</div>
               ${!r.cleaner_inside && !r.occupied_by ? `<button type="button" class="btn btn-secondary btn-sm" data-clean-room="${escapeHtml(r.room)}">Dispatch cleaner</button>` : ""}
             </div>`
-              )
-              .join("")
-      }
+        )
+        .join("")
+    }
     </div>
   `;
 
@@ -721,16 +748,16 @@ function renderActivityLog() {
     log.length === 0
       ? '<div class="empty-state" style="padding:12px">Activity will stream here once running.</div>'
       : log
-          .slice(0, 80)
-          .map(
-            (entry) => `
+        .slice(0, 80)
+        .map(
+          (entry) => `
           <div class="log-row level-${escapeHtml(entry.level)}">
             <span class="log-time">${escapeHtml(entry.hotelTime)}</span>
             <span class="log-cat">${escapeHtml(entry.category)}</span>
             <span class="log-msg">${escapeHtml(entry.message)}</span>
           </div>`
-          )
-          .join("");
+        )
+        .join("");
 }
 
 // --- Live SSE Connection ---
@@ -752,7 +779,7 @@ function connectStream() {
         state = d;
         renderAll();
       })
-      .catch(() => {});
+      .catch(() => { });
   };
 }
 

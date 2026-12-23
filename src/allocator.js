@@ -118,15 +118,25 @@ export function computeRoomAssignments(store, config) {
     ? nonHeldImmediatePool
     : immediatePool;
 
-  // Look across ALL upcoming bookings (not just 180 min) so floor 1 & family rooms stay reserved all day!
+  // Look across ALL upcoming bookings so floor 1, floor 2, upper floors (3-4), & family rooms stay reserved!
   const nearFutureConstrained = laterBookings.filter((b) => {
     const c = b.constraints || parseBookingConstraints(b, allBookings);
-    return c.requireFloor1 || c.minRoomRank >= 3 || c.requireRoom;
+    return c.requireFloor1 || c.minRoomRank >= 3 || c.requireRoom || c.lowFloor || c.highFloor || c.topFloor || c.quiet || (c.avoidFloors || []).includes(2);
   });
   const futureFloor1Need = nearFutureConstrained.filter((b) => b.constraints?.requireFloor1).length;
+  const futureFloor2Need = nearFutureConstrained.filter((b) => {
+    const c = b.constraints;
+    return c && !c.requireFloor1 && (c.lowFloor || ((c.allowedFloors || []).includes(2) && !(c.allowedFloors || []).includes(3)));
+  }).length;
+  const futureUpperNeed = nearFutureConstrained.filter((b) => {
+    const c = b.constraints;
+    return c && (c.highFloor || c.topFloor || c.quiet || (c.avoidFloors || []).includes(2));
+  }).length;
   const futureFamilyNeed = nearFutureConstrained.filter((b) => (b.constraints?.minRoomRank || 1) >= 3).length;
 
   const availableFloor1Count = assignableRooms.filter((r) => r.floor === 1).length;
+  const availableFloor2Count = assignableRooms.filter((r) => r.floor === 2).length;
+  const availableUpperCount = assignableRooms.filter((r) => r.floor >= 3).length;
   const availableFamilyCount = assignableRooms.filter((r) => r.rank >= 3).length;
 
   // Track rooms already pre-assigned to unarrived bookings so evacuations avoid colliding with them
@@ -145,6 +155,8 @@ export function computeRoomAssignments(store, config) {
     quotaReservations,
     preassignedRooms,
     scarcityFloor1: futureFloor1Need > 0 || availableFloor1Count <= 2,
+    scarcityFloor2: futureFloor2Need > 0 && availableFloor2Count <= futureFloor2Need + 1,
+    scarcityUpper: futureUpperNeed > 0 && availableUpperCount <= futureUpperNeed + 2,
     scarcityFamily: futureFamilyNeed > 0 && availableFamilyCount <= futureFamilyNeed + 1,
     elevatorLimit: store.rules.elevatorOutage?.active
       ? store.rules.elevatorOutage.blockNewAssignmentsAboveFloor ?? 1
@@ -440,9 +452,36 @@ function scorePair(booking, room, context) {
     cost += 550;
   }
 
-  // Preserve Floor 1 for step_free guests! (Huge hotel ops win)
+  // Preserve Floor 1 for step_free guests ALWAYS (even before a step_free guest books!)
   if (booking.profileKnown !== false && !booking.step_free && !c.requireFloor1 && !c.lowFloor && room.floor === 1) {
-    cost += context.scarcityFloor1 ? 450 : 200;
+    cost += context.scarcityFloor1 ? 520 : 450;
+  }
+
+  // Reserve Floors 3 & 4 for quiet / high-floor / top-floor / "floor 3+" guests (even before they book!)
+  // Unconstrained guests fill Floor 2 first -> then Floor 3 -> then Floor 4 -> Floor 1 strictly last.
+  // If a known future low-floor guest needs Floor 2, flip preference to spare Floor 2 for them.
+  const isUnconstrainedFloor =
+    booking.profileKnown !== false &&
+    !booking.step_free &&
+    !c.requireFloor1 &&
+    !c.lowFloor &&
+    !c.highFloor &&
+    !c.topFloor &&
+    !c.quiet &&
+    (!c.preferredFloors || c.preferredFloors.length === 0) &&
+    (!c.allowedFloors || c.allowedFloors.length === 0) &&
+    (!c.avoidFloors || c.avoidFloors.length === 0);
+
+  if (isUnconstrainedFloor) {
+    if (context.scarcityFloor2 && !context.scarcityUpper) {
+      if (room.floor === 2) cost += 260;
+      else if (room.floor === 3) cost += 0;
+      else if (room.floor === 4) cost += 60;
+    } else {
+      if (room.floor === 2) cost += 0;
+      else if (room.floor === 3) cost += context.scarcityUpper ? 220 : 120;
+      else if (room.floor === 4) cost += context.scarcityUpper ? 280 : 180;
+    }
   }
 
   // Slight preference against consuming quota-reserved rooms
@@ -486,8 +525,8 @@ function scorePair(booking, room, context) {
     cost -= 240;
   }
 
-  // Prefer higher-unit deterministic tie-breaker (keeps floor 1 & room x01 neat)
-  cost += (4 - room.floor) * 2 + (5 - room.unit) * 0.5;
+  // Deterministic tie-breaker: keep higher-unit ordering clean without biasing unconstrained guests to floor 4!
+  cost += (5 - room.unit) * 0.5;
 
   return cost;
 }

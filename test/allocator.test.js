@@ -100,3 +100,19 @@ test("allocator never reassigns a departed guest before guest.checked_out event 
   const plan = computeRoomAssignments(store, config);
   assert.equal(plan.actions.length, 0);
 });
+
+test("Run 4 regression: unconstrained guests prefer Floor 2 over Floors 3-4 so late 'floor 3+' guests fit", () => {
+  const { store, config } = makeStore();
+  // Occupy 203, 404, 405; leave 204, 303, 304, 403 open (mirrors Run 4!)
+  store.rooms["203"].occupied_by = "OCC1";
+  store.rooms["404"].occupied_by = "OCC2";
+  store.rooms["405"].occupied_by = "OCC3";
+  store.applyBookingsSnapshot([
+    { booking_id: "U1", guest: "Unconstrained One", room_type: "double", arrival_time: "10:15", comment: "" },
+    { booking_id: "U2", guest: "Unconstrained Two", room_type: "double", arrival_time: "10:20", comment: "" },
+  ]);
+  const plan1 = computeRoomAssignments(store, config);
+  const assigned = Object.fromEntries(plan1.actions.map((a) => [a.booking_id, a.room]));
+  assert.ok(assigned.U1.startsWith("2") || assigned.U2.startsWith("2"), `Expected one unconstrained guest on floor 2, got ${JSON.stringify(assigned)}`);
+  assert.ok(!Object.values(assigned).includes("403"), `Expected 403 on floor 4 to remain open, got ${JSON.stringify(assigned)}`);
+});
