@@ -46,11 +46,10 @@ export function parseBookingConstraints(booking, allBookings = []) {
   }
 
   if (children > 0) {
-    // Prefer a family room when traveling with children, without making it impossible if full
-    c.preferFamily = true;
-    c.preferMinRank = Math.max(c.preferMinRank, children >= 2 ? 3 : 2);
-    c.notes.push(`${children} child${children > 1 ? "ren" : ""} (prefer larger room)`);
+    // Do NOT auto-upgrade double bookings with 1 child to scarce family rooms (x05)!
+    // Respect the booked room_type unless the comment explicitly requests a bigger room/bed/cot.
     c.tags.push("children");
+    c.notes.push(`${children} child${children > 1 ? "ren" : ""}`);
   }
 
   if (!comment) return dedupeConstraints(c);

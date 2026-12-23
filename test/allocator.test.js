@@ -116,3 +116,20 @@ test("Run 4 regression: unconstrained guests prefer Floor 2 over Floors 3-4 so l
   assert.ok(assigned.U1.startsWith("2") || assigned.U2.startsWith("2"), `Expected one unconstrained guest on floor 2, got ${JSON.stringify(assigned)}`);
   assert.ok(!Object.values(assigned).includes("403"), `Expected 403 on floor 4 to remain open, got ${JSON.stringify(assigned)}`);
 });
+
+test("Run 5 regression: double bookings with children:1 do not steal floor-1 family room 105", () => {
+  const { store, config } = makeStore();
+  // Mirror Run 5: 101/102/205 occupied; 103, 104, 105, 405 free
+  store.rooms["101"].occupied_by = "B7205";
+  store.rooms["102"].occupied_by = "B7143";
+  store.rooms["205"].occupied_by = "B7137";
+  store.applyBookingsSnapshot([
+    { booking_id: "B7203", guest: "Quentin Usman", room_type: "double", children: 1, step_free: false, arrival_time: "10:15", comment: "My father uses a wheelchair." },
+    { booking_id: "B7244", guest: "Bella Nguyen", room_type: "double", children: 1, step_free: true, arrival_time: "10:20", comment: "Second visit, we loved it last time." },
+    { booking_id: "B7253", guest: "Grace Rossi", room_type: "family", children: 3, step_free: false, arrival_time: "18:30", comment: "I am scared of heights, nothing above the second floor please." },
+  ]);
+  const plan = computeRoomAssignments(store, config);
+  const byId = Object.fromEntries(plan.actions.map((a) => [a.booking_id, a.room]));
+  assert.ok(["103", "104"].includes(byId.B7203), `Expected B7203 in 103/104, got ${byId.B7203}`);
+  assert.ok(["103", "104"].includes(byId.B7244), `Expected B7244 in 103/104, got ${byId.B7244}`);
+});
