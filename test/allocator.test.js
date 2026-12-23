@@ -133,3 +133,25 @@ test("Run 5 regression: double bookings with children:1 do not steal floor-1 fam
   assert.ok(["103", "104"].includes(byId.B7203), `Expected B7203 in 103/104, got ${byId.B7203}`);
   assert.ok(["103", "104"].includes(byId.B7244), `Expected B7244 in 103/104, got ${byId.B7244}`);
 });
+
+test("Run 6 regression: single booking needing a bigger bed prefers double on floor 3/4 over family room 205", () => {
+  const { store, config } = makeStore();
+  // Mirror Run 6: 203/204/303/304 occupied, 205 (family) and 403/404 (double) open
+  store.rooms["203"].occupied_by = "O1";
+  store.rooms["204"].occupied_by = "O2";
+  store.rooms["303"].occupied_by = "O3";
+  store.rooms["304"].occupied_by = "O4";
+  store.applyBookingsSnapshot([
+    {
+      booking_id: "B3168",
+      guest: "Aisha Brown",
+      room_type: "single",
+      children: 0,
+      step_free: false,
+      arrival_time: "10:15",
+      comment: "My sister is joining me now, so we need a bigger bed than I booked.",
+    },
+  ]);
+  const plan = computeRoomAssignments(store, config);
+  assert.ok(["403", "404"].includes(plan.actions[0].room), `Expected double 403/404 over family 205, got ${plan.actions[0].room}`);
+});

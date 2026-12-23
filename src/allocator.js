@@ -438,13 +438,19 @@ function scorePair(booking, room, context) {
     // Already rewarded larger rooms above; skip upgrade penalty
   } else if (c.preferFamily && rank >= 3) {
     cost -= 160;
-  } else if (c.preferDouble && rank >= 2) {
+  } else if (c.preferDouble && rank === 2) {
+    // Exact double match for "bigger bed / larger room" single bookings — do NOT favor family rooms!
     cost -= 80;
   } else {
-    // Penalize unnecessary upgrades to preserve larger rooms for families!
-    if (rankDiff === 1) cost += 75;
-    if (rankDiff === 2) cost += 210;
-    if (context.scarcityFamily && rank >= 3 && minRank < 3) cost += 260;
+    // Penalize unnecessary upgrades; strongly protect the 4 scarce family rooms (x05)
+    // so non-family guests prefer double rooms on floors 2-4 before ever touching a family room.
+    if (rank === 3 && minRank < 3) {
+      cost += context.scarcityFamily ? 320 : 240;
+    } else if (rankDiff === 1) {
+      cost += 90;
+    } else if (rankDiff === 2) {
+      cost += 260;
+    }
   }
 
   // Evacuations strongly prefer completely unassigned clean rooms over rooms pre-assigned to arriving guests
